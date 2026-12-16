@@ -5,6 +5,7 @@ import time
 import asyncio
 import requests
 import edge_tts
+from gtts import gTTS
 from google import genai
 from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips
 from google.oauth2.credentials import Credentials
@@ -31,7 +32,6 @@ prompt = f"""
 }}
 """
 
-# قائمة النماذج الاحتياطية لتجنب خطأ الضغط 503
 models_to_try = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.0-flash']
 response = None
 
@@ -49,14 +49,28 @@ for model_name in models_to_try:
         break
 
 if not response or not response.text:
-    raise Exception("جميع نماذج Gemini مزدحمة حالياً، سيعاد التشغيل في الدورة القادمة.")
+    raise Exception("جميع نماذج Gemini مزدحمة حالياً.")
 
 raw_text = response.text.replace("```json", "").replace("```", "").strip()
 data = json.loads(raw_text)
 
-async def generate_audio(text, filename):
-    communicate = edge_tts.Communicate(text, "ar-EG-ShakirNeural", rate="-5%")
-    await communicate.save(filename)
+async def generate_audio_with_fallback(text, filename):
+    voices = ["ar-SA-HamedNeural", "ar-EG-ShakirNeural", "ar-AE-HamdanNeural"]
+    for voice in voices:
+        for attempt in range(2):
+            try:
+                communicate = edge_tts.Communicate(text, voice, rate="-5%")
+                await communicate.save(filename)
+                if os.path.exists(filename) and os.path.getsize(filename) > 0:
+                    return
+            except Exception as e:
+                print(f"فشل الصوت {voice}: {e}")
+                await asyncio.sleep(2)
+    
+    # الخيار الاحتياطي المضمون (gTTS) إذا حظرت مايكروسوفت الخادم
+    print("الانتقال إلى الصوت الاحتياطي gTTS...")
+    tts = gTTS(text=text, lang='ar', slow=False)
+    tts.save(filename)
 
 clips = []
 width, height = (1080, 1920) if VIDEO_TYPE == "short" else (1920, 1080)
@@ -65,7 +79,7 @@ for i, scene in enumerate(data["scenes"]):
     audio_file = f"audio_{i}.mp3"
     image_file = f"image_{i}.jpg"
     
-    asyncio.run(generate_audio(scene["narration"], audio_file))
+    asyncio.run(generate_audio_with_fallback(scene["narration"], audio_file))
     
     img_prompt = requests.utils.quote(scene["image_prompt"])
     base_img_url = "https://" + "image.pollinations.ai/prompt/"
