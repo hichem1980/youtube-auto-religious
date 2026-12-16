@@ -31,7 +31,7 @@ prompt = f"""
 """
 
 response = client.models.generate_content(
-    model='gemini-2.5-flash',
+    model='gemini-3.5-flash-lite',
     contents=prompt,
 )
 
@@ -52,7 +52,7 @@ for i, scene in enumerate(data["scenes"]):
     asyncio.run(generate_audio(scene["narration"], audio_file))
     
     img_prompt = requests.utils.quote(scene["image_prompt"])
-    img_url = f"https://pollinations.ai{img_prompt}?width={width}&height={height}&nologo=true"
+    img_url = "https://pollinations.ai" + img_prompt + f"?width={width}&height={height}&nologo=true"
     img_data = requests.get(img_url).content
     with open(image_file, 'wb') as handler:
         handler.write(img_data)
