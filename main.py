@@ -1,0 +1,98 @@
+import os
+import sys
+import json
+import asyncio
+import requests
+import edge_tts
+from google import genai
+from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
+
+VIDEO_TYPE = sys.argv[1] if len(sys.argv) > 1 else "short"
+
+client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+
+duration_prompt = "60 ثانية مقسمة إلى 5 مشاهد" if VIDEO_TYPE == "short" else "3 دقائق مقسمة إلى 12 مشهداً"
+prompt = f"""
+أنت صانع محتوى ديني إسلامي موثوق. اكتب سيناريو لفيديو مدته {duration_prompt} حول قصة من السيرة النبوية، أو قصص الأنبياء في القرآن، أو قصص من التوراة والإنجيل بشرط أن تكون موافقة تماماً للعقيدة الإسلامية الصحيحة.
+أعد النتيجة بصيغة JSON فقط بهذا الهيكل الدقيق بدون أي نص إضافي:
+{{
+  "title": "عنوان جذاب للفيديو",
+  "description": "وصف مختصر للفيديو مع هاشتاغات دينية",
+  "scenes": [
+    {{
+      "narration": "النص الصوتي الذي سيقرأه المعلق في هذا المشهد باللغة العربية الفصحى المشكولة جزئياً لضبط النطق",
+      "image_prompt": "وصف دقيق باللغة الإنجليزية لصورة طبيعية أو تاريخية أو معمارية إسلامية تعبر عن المشهد، ممنوع منعاً باتاً رسم وجوه بشر أو أنبياء، ركز على الطبيعة والصحراء والمساجد والضوء، بأسلوب سينمائي واقعي 4k"
+    }}
+  ]
+}}
+"""
+
+response = client.models.generate_content(
+    model='gemini-2.5-flash',
+    contents=prompt,
+)
+
+raw_text = response.text.replace("```json", "").replace("```", "").strip()
+data = json.loads(raw_text)
+
+async def generate_audio(text, filename):
+    communicate = edge_tts.Communicate(text, "ar-EG-ShakirNeural", rate="-5%")
+    await communicate.save(filename)
+
+clips = []
+width, height = (1080, 1920) if VIDEO_TYPE == "short" else (1920, 1080)
+
+for i, scene in enumerate(data["scenes"]):
+    audio_file = f"audio_{i}.mp3"
+    image_file = f"image_{i}.jpg"
+    
+    asyncio.run(generate_audio(scene["narration"], audio_file))
+    
+    img_prompt = requests.utils.quote(scene["image_prompt"])
+    img_url = f"https://pollinations.ai{img_prompt}?width={width}&height={height}&nologo=true"
+    img_data = requests.get(img_url).content
+    with open(image_file, 'wb') as handler:
+        handler.write(img_data)
+        
+    audio_clip = AudioFileClip(audio_file)
+    img_clip = ImageClip(image_file).set_duration(audio_clip.duration)
+    video_clip = img_clip.set_audio(audio_clip)
+    clips.append(video_clip)
+
+final_video = concatenate_videoclips(clips, method="compose")
+output_filename = "final_output.mp4"
+final_video.write_videofile(output_filename, fps=24, codec="libx264", audio_codec="aac")
+
+creds = Credentials(
+    None,
+    refresh_token=os.environ["YT_REFRESH_TOKEN"],
+    token_uri="https://googleapis.com",
+    client_id=os.environ["YT_CLIENT_ID"],
+    client_secret=os.environ["YT_CLIENT_SECRET"]
+)
+
+youtube = build("youtube", "v3", credentials=creds)
+
+title = data["title"]
+if VIDEO_TYPE == "short" and "#Shorts" not in title:
+    title += " #Shorts"
+
+request_body = {
+    "snippet": {
+        "title": title[:100],
+        "description": data["description"],
+        "categoryId": "27"
+    },
+    "status": {
+        "privacyStatus": "public",
+        "selfDeclaredMadeForKids": False
+    }
+}
+
+media = MediaFileUpload(output_filename, chunksize=-1, resumable=True)
+request = youtube.videos().insert(part="snippet,status", body=request_body, media_body=media)
+request.execute()
+print("تم رفع الفيديو بنجاح!")
