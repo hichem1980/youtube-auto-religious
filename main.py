@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import time
 import asyncio
 import requests
 import edge_tts
@@ -30,10 +31,25 @@ prompt = f"""
 }}
 """
 
-response = client.models.generate_content(
-    model='gemini-3.5-flash-lite',
-    contents=prompt,
-)
+# قائمة النماذج الاحتياطية لتجنب خطأ الضغط 503
+models_to_try = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.0-flash']
+response = None
+
+for model_name in models_to_try:
+    for attempt in range(3):
+        try:
+            print(f"جاري المحاولة باستخدام النموذج: {model_name} (محاولة {attempt+1})...")
+            response = client.models.generate_content(model=model_name, contents=prompt)
+            if response and response.text:
+                break
+        except Exception as e:
+            print(f"تعذر الاتصال بالنموذج {model_name}: {e}")
+            time.sleep(5)
+    if response and response.text:
+        break
+
+if not response or not response.text:
+    raise Exception("جميع نماذج Gemini مزدحمة حالياً، سيعاد التشغيل في الدورة القادمة.")
 
 raw_text = response.text.replace("```json", "").replace("```", "").strip()
 data = json.loads(raw_text)
@@ -52,7 +68,8 @@ for i, scene in enumerate(data["scenes"]):
     asyncio.run(generate_audio(scene["narration"], audio_file))
     
     img_prompt = requests.utils.quote(scene["image_prompt"])
-    img_url = "https://pollinations.ai" + img_prompt + f"?width={width}&height={height}&nologo=true"
+    base_img_url = "https://" + "image.pollinations.ai/prompt/"
+    img_url = f"{base_img_url}{img_prompt}?width={width}&height={height}&nologo=true"
     img_data = requests.get(img_url).content
     with open(image_file, 'wb') as handler:
         handler.write(img_data)
@@ -66,10 +83,11 @@ final_video = concatenate_videoclips(clips, method="compose")
 output_filename = "final_output.mp4"
 final_video.write_videofile(output_filename, fps=24, codec="libx264", audio_codec="aac")
 
+token_url = "https://" + "https://googleapis.com"
 creds = Credentials(
     None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri="https://googleapis.com",
+    token_uri=token_url,
     client_id=os.environ["YT_CLIENT_ID"],
     client_secret=os.environ["YT_CLIENT_SECRET"]
 )
