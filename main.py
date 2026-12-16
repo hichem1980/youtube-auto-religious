@@ -6,6 +6,7 @@ import asyncio
 import requests
 import edge_tts
 from gtts import gTTS
+from PIL import Image
 from google import genai
 from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips
 from google.oauth2.credentials import Credentials
@@ -32,15 +33,16 @@ prompt = f"""
 }}
 """
 
-models_to_try = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.0-flash']
+models_to_try = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.0-flash']
 response = None
 
 for model_name in models_to_try:
     for attempt in range(3):
         try:
-            print(f"جاري المحاولة باستخدام النموذج: {model_name} (محاولة {attempt+1})...")
+            print(f"جاري توليد القصة عبر: {model_name} (محاولة {attempt+1})...")
             response = client.models.generate_content(model=model_name, contents=prompt)
             if response and response.text:
+                print("تم توليد القصة بنجاح!")
                 break
         except Exception as e:
             print(f"تعذر الاتصال بالنموذج {model_name}: {e}")
@@ -64,10 +66,8 @@ async def generate_audio_with_fallback(text, filename):
                 if os.path.exists(filename) and os.path.getsize(filename) > 0:
                     return
             except Exception as e:
-                print(f"فشل الصوت {voice}: {e}")
                 await asyncio.sleep(2)
     
-    # الخيار الاحتياطي المضمون (gTTS) إذا حظرت مايكروسوفت الخادم
     print("الانتقال إلى الصوت الاحتياطي gTTS...")
     tts = gTTS(text=text, lang='ar', slow=False)
     tts.save(filename)
@@ -76,32 +76,45 @@ clips = []
 width, height = (1080, 1920) if VIDEO_TYPE == "short" else (1920, 1080)
 
 for i, scene in enumerate(data["scenes"]):
+    print(f"جاري تجهيز المشهد {i+1} من {len(data['scenes'])}...")
     audio_file = f"audio_{i}.mp3"
     image_file = f"image_{i}.jpg"
     
     asyncio.run(generate_audio_with_fallback(scene["narration"], audio_file))
     
+    # جلب الصورة مع صورة احتياطية في حال تعذر الخادم
     img_prompt = requests.utils.quote(scene["image_prompt"])
-    base_img_url = "https://" + "image.pollinations.ai/prompt/"
-    img_url = f"{base_img_url}{img_prompt}?width={width}&height={height}&nologo=true"
-    img_data = requests.get(img_url).content
-    with open(image_file, 'wb') as handler:
-        handler.write(img_data)
+    host_img = "image.pollinations.ai"
+    img_url = f"https://{host_img}/prompt/{img_prompt}?width={width}&height={height}&nologo=true"
+    
+    try:
+        res = requests.get(img_url, timeout=30)
+        if res.status_code == 200 and len(res.content) > 1000:
+            with open(image_file, 'wb') as handler:
+                handler.write(res.content)
+        else:
+            raise Exception("فشل تحميل الصورة")
+    except Exception as e:
+        print(f"استخدام خلفية بديلة للمشهد {i+1} بسبب: {e}")
+        img = Image.new('RGB', (width, height), color=(20, 35, 30))
+        img.save(image_file)
         
     audio_clip = AudioFileClip(audio_file)
     img_clip = ImageClip(image_file).set_duration(audio_clip.duration)
     video_clip = img_clip.set_audio(audio_clip)
     clips.append(video_clip)
 
+print("جاري دمج الفيديو النهائي...")
 final_video = concatenate_videoclips(clips, method="compose")
 output_filename = "final_output.mp4"
 final_video.write_videofile(output_filename, fps=24, codec="libx264", audio_codec="aac")
 
-token_url = "https://" + "https://googleapis.com"
+print("جاري الرفع إلى يوتيوب...")
+oauth_host = "https://googleapis.com"
 creds = Credentials(
     None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri=token_url,
+    token_uri=f"https://{oauth_host}/token",
     client_id=os.environ["YT_CLIENT_ID"],
     client_secret=os.environ["YT_CLIENT_SECRET"]
 )
@@ -127,4 +140,4 @@ request_body = {
 media = MediaFileUpload(output_filename, chunksize=-1, resumable=True)
 request = youtube.videos().insert(part="snippet,status", body=request_body, media_body=media)
 request.execute()
-print("تم رفع الفيديو بنجاح!")
+print("تم رفع الفيديو بنجاح على قناتك!")
