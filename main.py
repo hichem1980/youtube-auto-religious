@@ -110,11 +110,10 @@ output_filename = "final_output.mp4"
 final_video.write_videofile(output_filename, fps=24, codec="libx264", audio_codec="aac")
 
 print("جاري الرفع إلى يوتيوب...")
-oauth_host = "https://googleapis.com"
 creds = Credentials(
     None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri=f"https://{oauth_host}/token",
+    token_uri="https://oauth2.googleapis.com/token",
     client_id=os.environ["YT_CLIENT_ID"],
     client_secret=os.environ["YT_CLIENT_SECRET"]
 )
