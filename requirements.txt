@@ -7,3 +7,6 @@ google-auth
 google-auth-oauthlib
 google-api-python-client
 Pillow==9.5.0
+numpy<2.0
+arabic-reshaper
+python-bidi

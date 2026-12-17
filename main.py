@@ -3,10 +3,16 @@ import sys
 import json
 import time
 import asyncio
+import glob
+import html
+import re
 import requests
 import edge_tts
 from gtts import gTTS
-from PIL import Image
+import numpy as np
+import arabic_reshaper
+from bidi.algorithm import get_display
+from PIL import Image, ImageDraw, ImageFont
 from google import genai
 from moviepy.editor import (
     AudioFileClip,
@@ -19,6 +25,7 @@ from moviepy.editor import (
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+from urllib.parse import urlsplit
 
 VIDEO_TYPE = sys.argv[1] if len(sys.argv) > 1 else "short"
 
@@ -34,7 +41,7 @@ prompt = f"""
   "scenes": [
     {{
       "narration": "النص الصوتي الذي سيقرأه المعلق في هذا المشهد باللغة العربية الفصحى المشكولة جزئياً لضبط النطق",
-      "video_query": "2-5 English words for a Pixabay video search, e.g. desert night stars or mosque sunrise",
+      "video_query": "2-5 English words for searching free Wikimedia Commons video, e.g. desert sunset or mosque sunrise",
       "image_prompt": "وصف دقيق باللغة الإنجليزية لصورة طبيعية أو تاريخية أو معمارية إسلامية تعبر عن المشهد، ممنوع منعاً باتاً رسم وجوه بشر أو أنبياء، ركز على الطبيعة والصحراء والمساجد والضوء، بأسلوب سينمائي واقعي 4k"
     }}
   ]
@@ -76,63 +83,205 @@ async def generate_audio_with_fallback(text, filename):
     tts.save(filename)
 
 clips = []
+commons_credits = []
 width, height = (1080, 1920) if VIDEO_TYPE == "short" else (1920, 1080)
 
-def download_pixabay_video(query, filename):
-    api_key = os.environ.get("PIXABAY_API_KEY")
-    if not api_key or not query:
-        return False
+COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
+COMMONS_HEADERS = {
+    "User-Agent": "YouTubeAutoReligious/1.0 (https://github.com/hichem1980/youtube-auto-religious)"
+}
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".ogv", ".ogg", ".mov", ".mkv"}
+ARABIC_FONTS = {}
 
+def download_commons_video(query, filename_prefix):
     try:
         response = requests.get(
-            "https://pixabay.com/api/videos/",
+            COMMONS_API_URL,
             params={
-                "key": api_key,
-                "q": query,
-                "per_page": 10,
-                "safesearch": "true",
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrsearch": f"filetype:video {query}",
+                "gsrnamespace": 6,
+                "gsrlimit": 15,
+                "prop": "imageinfo",
+                "iiprop": "url|size|mime|extmetadata",
             },
             timeout=30,
+            headers=COMMONS_HEADERS,
         )
         response.raise_for_status()
-        hits = response.json().get("hits", [])
-
         candidates = []
-        for hit in hits:
-            for quality in ("large", "medium"):
-                video = hit.get("videos", {}).get(quality)
-                if video and max(video.get("width", 0), video.get("height", 0)) >= 720:
-                    candidates.append(video)
+        pages = response.json().get("query", {}).get("pages", {})
+        for page in pages.values():
+            image_info = (page.get("imageinfo") or [{}])[0]
+            url = image_info.get("url", "")
+            extension = os.path.splitext(urlsplit(url).path)[1].lower()
+            if (
+                extension in VIDEO_EXTENSIONS
+                and image_info.get("mime", "").startswith("video/")
+                and image_info.get("size", 0) <= 250 * 1024 * 1024
+            ):
+                candidates.append(
+                    (
+                        image_info.get("width", 0) * image_info.get("height", 0),
+                        url,
+                        extension,
+                        page.get("title", "Wikimedia Commons video"),
+                        image_info.get("descriptionurl", ""),
+                        image_info.get("extmetadata", {}),
+                    )
+                )
         if not candidates:
-            return False
+            return None
 
-        video = max(
-            candidates,
-            key=lambda item: item.get("width", 0) * item.get("height", 0),
+        _, video_url, extension, title, source_url, metadata = max(
+            candidates, key=lambda item: item[0]
         )
-        video_response = requests.get(video["url"], timeout=60)
-        video_response.raise_for_status()
-        with open(filename, "wb") as handler:
-            handler.write(video_response.content)
-        return os.path.getsize(filename) > 0
+        filename = f"{filename_prefix}{extension}"
+        with requests.get(
+            video_url, stream=True, timeout=(15, 120), headers=COMMONS_HEADERS
+        ) as video_response:
+            video_response.raise_for_status()
+            with open(filename, "wb") as handler:
+                for chunk in video_response.iter_content(chunk_size=1024 * 1024):
+                    if chunk:
+                        handler.write(chunk)
+        if os.path.getsize(filename) == 0:
+            return None
+
+        def metadata_value(key):
+            value = metadata.get(key, {}).get("value", "")
+            return html.unescape(re.sub(r"<[^>]*>", "", value)).strip()
+
+        author = metadata_value("Artist") or metadata_value("Credit") or "Unknown author"
+        license_name = metadata_value("LicenseShortName") or "See Commons source"
+        license_url = metadata_value("LicenseUrl")
+        credit = f"{title} — {author}, {license_name}"
+        if license_url:
+            credit += f" ({license_url})"
+        if source_url:
+            credit += f"; {source_url}"
+        return filename, credit
     except (requests.RequestException, ValueError, KeyError):
-        print("تعذر تحميل فيديو من Pixabay؛ سيتم استخدام الصورة الاحتياطية.")
-        return False
+        print("تعذر جلب فيديو من Wikimedia Commons؛ سيتم استخدام الصورة الاحتياطية.")
+        return None
+
+def get_arabic_font(size):
+    if size in ARABIC_FONTS:
+        return ARABIC_FONTS[size]
+    font_paths = (
+        glob.glob("/usr/share/fonts/**/NotoSansArabic*-Regular.ttf", recursive=True)
+        + glob.glob("/usr/share/fonts/**/NotoNaskhArabic*-Regular.ttf", recursive=True)
+        + ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+    )
+    for path in font_paths:
+        if os.path.isfile(path):
+            ARABIC_FONTS[size] = ImageFont.truetype(path, size)
+            return ARABIC_FONTS[size]
+    raise FileNotFoundError("لم يُعثر على خط عربي؛ ثبّت fonts-noto-core على الخادم.")
+
+def shape_arabic(text):
+    return get_display(arabic_reshaper.reshape(text))
+
+def make_subtitle_image(text):
+    font = get_arabic_font(max(38, int(min(width, height) * 0.048)))
+    draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    max_text_width = int(width * 0.86)
+    lines = []
+    current_line = ""
+    for word in text.split():
+        candidate = f"{current_line} {word}".strip()
+        if current_line and draw.textbbox((0, 0), shape_arabic(candidate), font=font)[2] > max_text_width:
+            lines.append(current_line)
+            current_line = word
+        else:
+            current_line = candidate
+    if current_line:
+        lines.append(current_line)
+
+    line_height = int(font.size * 1.55)
+    padding_x, padding_y = 32, 22
+    box_width = min(
+        width - 40,
+        max(
+            draw.textbbox((0, 0), shape_arabic(line), font=font)[2] for line in lines
+        ) + padding_x * 2,
+    )
+    box_height = line_height * len(lines) + padding_y * 2
+    overlay = Image.new("RGBA", (box_width, box_height), (0, 0, 0, 0))
+    overlay_draw = ImageDraw.Draw(overlay)
+    overlay_draw.rounded_rectangle(
+        (0, 0, box_width - 1, box_height - 1),
+        radius=24,
+        fill=(0, 0, 0, 178),
+        outline=(255, 255, 255, 80),
+        width=2,
+    )
+    for line_index, line in enumerate(lines):
+        y = padding_y + line_height * line_index + line_height // 2
+        overlay_draw.text(
+            (box_width // 2, y),
+            shape_arabic(line),
+            font=font,
+            fill=(255, 255, 255, 255),
+            anchor="mm",
+            stroke_width=2,
+            stroke_fill=(0, 0, 0, 255),
+        )
+    return np.array(overlay)
+
+def make_subtitle_clips(narration, audio_duration):
+    words = narration.split()
+    if not words:
+        return []
+    chunks = [" ".join(words[index:index + 7]) for index in range(0, len(words), 7)]
+    subtitle_clips = []
+    chunk_duration = audio_duration / len(chunks)
+    for index, chunk in enumerate(chunks):
+        start = index * chunk_duration
+        subtitle_clips.append(
+            ImageClip(make_subtitle_image(chunk), transparent=True)
+            .set_start(start)
+            .set_duration(chunk_duration)
+            .set_position("center")
+        )
+    return subtitle_clips
+
+def apply_camera_motion(clip, duration, scene_index):
+    motion_type = scene_index % 3
+    if motion_type == 0:
+        moving_clip = clip.resize(lambda t: 1.0 + 0.10 * (t / duration))
+        position = "center"
+    elif motion_type == 1:
+        moving_clip = clip.resize(lambda t: 1.10 - 0.10 * (t / duration))
+        position = "center"
+    else:
+        moving_clip = clip.resize(1.12)
+        position = lambda t: (
+            -0.04 * width + 0.08 * width * (t / duration),
+            -0.06 * height,
+        )
+    return CompositeVideoClip(
+        [moving_clip.set_position(position)], size=(width, height)
+    ).set_duration(duration)
 
 for i, scene in enumerate(data["scenes"]):
     audio_file = f"audio_{i}.mp3"
-    raw_video_file = f"raw_video_{i}.mp4"
+    raw_video_prefix = f"raw_video_{i}"
     raw_image_file = f"raw_image_{i}.jpg"
     clean_image_file = f"image_{i}.jpg"
     
     asyncio.run(generate_audio_with_fallback(scene["narration"], audio_file))
 
     audio_clip = AudioFileClip(audio_file)
-    dur = audio_clip.duration + 0.2
+    dur = audio_clip.duration + 0.3
 
-    video_clip = None
-    video_query = str(scene.get("video_query", "")).strip()
-    if download_pixabay_video(video_query, raw_video_file):
+    commons_query = str(scene.get("video_query", "")).strip() or "desert nature sky mosque"
+    commons_video = download_commons_video(commons_query, raw_video_prefix)
+    scene_visual = None
+    if commons_video:
+        raw_video_file, commons_credit = commons_video
         try:
             source_clip = VideoFileClip(raw_video_file)
             if source_clip.duration < dur:
@@ -149,11 +298,13 @@ for i, scene in enumerate(data["scenes"]):
                 width=width,
                 height=height,
             )
-            video_clip = fitted_clip.set_duration(dur).set_audio(audio_clip)
+            scene_visual = fitted_clip.set_duration(dur)
+            if commons_credit not in commons_credits:
+                commons_credits.append(commons_credit)
         except Exception:
-            print("تعذرت معالجة فيديو Pixabay؛ سيتم استخدام الصورة الاحتياطية.")
+            print("تعذرت معالجة فيديو Commons؛ سيتم استخدام الصورة الاحتياطية.")
 
-    if video_clip is None:
+    if scene_visual is None:
         img_prompt = requests.utils.quote(scene["image_prompt"])
         img_url = f"https://image.pollinations.ai/prompt/{img_prompt}?width={width}&height={height}&nologo=true"
 
@@ -176,19 +327,24 @@ for i, scene in enumerate(data["scenes"]):
             print("تعذر تحميل الصورة الاحتياطية؛ سيتم استخدام خلفية بسيطة.")
             Image.new("RGB", (width, height), color=(20, 35, 30)).save(clean_image_file)
 
-        base_clip = ImageClip(clean_image_file).set_duration(dur)
-        if i % 2 == 0:
-            zoomed_clip = base_clip.resize(lambda t: 1.0 + 0.12 * (t / dur))
-        else:
-            zoomed_clip = base_clip.resize(lambda t: 1.12 - 0.12 * (t / dur))
-        moving_clip = CompositeVideoClip(
-            [zoomed_clip.set_position("center")], size=(width, height)
-        ).set_duration(dur)
-        video_clip = moving_clip.set_audio(audio_clip)
+        scene_visual = ImageClip(clean_image_file).set_duration(dur)
 
-    clips.append(video_clip)
+    moving_scene = apply_camera_motion(scene_visual, dur, i)
+    subtitle_layers = make_subtitle_clips(scene["narration"], audio_clip.duration)
+    scene_clip = CompositeVideoClip(
+        [moving_scene, *subtitle_layers], size=(width, height)
+    ).set_duration(dur).set_audio(audio_clip)
+    clips.append(scene_clip)
 
-final_video = concatenate_videoclips(clips, method="compose")
+transition_duration = 0.3
+transitioned_clips = [
+    clip.crossfadein(transition_duration) if index else clip
+    for index, clip in enumerate(clips)
+]
+
+final_video = concatenate_videoclips(
+    transitioned_clips, method="compose", padding=-transition_duration
+)
 output_filename = "final_output.mp4"
 final_video.write_videofile(output_filename, fps=24, codec="libx264", audio_codec="aac")
 
@@ -203,6 +359,13 @@ creds = Credentials(
 youtube = build("youtube", "v3", credentials=creds)
 
 title = data["title"]
+if commons_credits:
+    data["description"] = (
+        data["description"]
+        + "\n\n"
+        + "مواد Wikimedia Commons المستخدمة:\n"
+        + "\n".join(f"- {credit}" for credit in commons_credits)
+    )
 if VIDEO_TYPE == "short" and "#Shorts" not in title:
     title += " #Shorts"
 
