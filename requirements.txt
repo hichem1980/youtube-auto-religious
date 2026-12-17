@@ -6,5 +6,4 @@ moviepy==1.0.3
 google-auth
 google-auth-oauthlib
 google-api-python-client
-Pillow
-
+Pillow==9.5.0
