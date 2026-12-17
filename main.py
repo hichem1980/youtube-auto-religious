@@ -8,6 +8,7 @@ import html
 import re
 import requests
 import edge_tts
+from requests.utils import quote
 from gtts import gTTS
 import numpy as np
 import arabic_reshaper
@@ -83,16 +84,21 @@ async def generate_audio_with_fallback(text, filename):
     tts.save(filename)
 
 clips = []
-commons_credits = []
+media_credits = []
 commons_video_count = 0
+archive_video_count = 0
+commons_image_count = 0
 pollinations_image_count = 0
 width, height = (1080, 1920) if VIDEO_TYPE == "short" else (1920, 1080)
 
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
+ARCHIVE_SEARCH_URL = "https://archive.org/advancedsearch.php"
+ARCHIVE_METADATA_URL = "https://archive.org/metadata/"
 COMMONS_HEADERS = {
     "User-Agent": "YouTubeAutoReligious/1.0 (https://github.com/hichem1980/youtube-auto-religious)"
 }
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".ogv", ".ogg", ".mov", ".mkv"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ARABIC_FONTS = {}
 
 def download_commons_video(query, fallback_query, filename_prefix):
@@ -181,6 +187,166 @@ def download_commons_video(query, fallback_query, filename_prefix):
     except (requests.RequestException, ValueError, KeyError):
         print("تعذر جلب فيديو من Wikimedia Commons؛ سيتم استخدام الصورة الاحتياطية.")
         return None
+
+def download_archive_video(query, filename_prefix):
+    try:
+        search_terms = re.findall(r"[A-Za-z0-9]+", query)[:8]
+        if not search_terms:
+            return None
+        title_query = " OR ".join(f'"{term}"' for term in search_terms)
+        search = requests.get(
+            ARCHIVE_SEARCH_URL,
+            params={
+                "q": f"title:({title_query}) AND mediatype:movies",
+                "fl[]": ["identifier", "title", "creator", "licenseurl"],
+                "rows": 8,
+                "output": "json",
+            },
+            timeout=30,
+            headers=COMMONS_HEADERS,
+        )
+        search.raise_for_status()
+        docs = search.json().get("response", {}).get("docs", [])
+        for item in docs:
+            identifier = item.get("identifier")
+            if not identifier:
+                continue
+            metadata_response = requests.get(
+                f"{ARCHIVE_METADATA_URL}{quote(identifier, safe='')}",
+                timeout=30,
+                headers=COMMONS_HEADERS,
+            )
+            metadata_response.raise_for_status()
+            metadata = metadata_response.json()
+            license_url = str(
+                metadata.get("metadata", {}).get("licenseurl")
+                or item.get("licenseurl", "")
+            ).lower()
+            if not any(
+                license_name in license_url
+                for license_name in (
+                    "creativecommons.org/publicdomain/zero/",
+                    "creativecommons.org/licenses/by/",
+                    "creativecommons.org/licenses/by-sa/",
+                    "creativecommons.org/publicdomain/mark/",
+                )
+            ):
+                continue
+
+            files = metadata.get("files", [])
+            candidates = [
+                file_info
+                for file_info in files
+                if os.path.splitext(file_info.get("name", ""))[1].lower()
+                in VIDEO_EXTENSIONS
+                and 0 < int(file_info.get("size", 0) or 0) <= 250 * 1024 * 1024
+            ]
+            if not candidates:
+                continue
+            selected = max(
+                candidates,
+                key=lambda file_info: (
+                    os.path.splitext(file_info["name"])[1].lower() == ".mp4",
+                    int(file_info.get("size", 0) or 0),
+                ),
+            )
+            extension = os.path.splitext(selected["name"])[1].lower()
+            filename = f"{filename_prefix}{extension}"
+            video_url = (
+                f"https://archive.org/download/{quote(identifier, safe='')}/"
+                f"{quote(selected['name'], safe='/')}"
+            )
+            with requests.get(
+                video_url, stream=True, timeout=(15, 120), headers=COMMONS_HEADERS
+            ) as response:
+                response.raise_for_status()
+                with open(filename, "wb") as handler:
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            handler.write(chunk)
+            if os.path.getsize(filename) == 0:
+                continue
+
+            title = item.get("title", identifier)
+            author = item.get("creator", "Unknown author")
+            credit = (
+                f"{title} — {author}, {license_url}; "
+                f"https://archive.org/details/{quote(identifier, safe='')}"
+            )
+            print(f"استخدام فيديو Internet Archive: {title}")
+            return filename, credit
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        print("تعذر جلب فيديو من Internet Archive.")
+    return None
+
+def download_commons_image(query, fallback_query, filename):
+    try:
+        for search_query in dict.fromkeys((query, fallback_query)):
+            response = requests.get(
+                COMMONS_API_URL,
+                params={
+                    "action": "query",
+                    "format": "json",
+                    "generator": "search",
+                    "gsrsearch": f"filetype:bitmap {search_query}",
+                    "gsrnamespace": 6,
+                    "gsrlimit": 15,
+                    "prop": "imageinfo",
+                    "iiprop": "url|size|mime|extmetadata",
+                },
+                timeout=30,
+                headers=COMMONS_HEADERS,
+            )
+            response.raise_for_status()
+            api_data = response.json()
+            if "error" in api_data:
+                continue
+            candidates = []
+            for page in api_data.get("query", {}).get("pages", {}).values():
+                image_info = (page.get("imageinfo") or [{}])[0]
+                url = image_info.get("url", "")
+                extension = os.path.splitext(urlsplit(url).path)[1].lower()
+                if (
+                    extension in IMAGE_EXTENSIONS
+                    and image_info.get("size", 0) <= 30 * 1024 * 1024
+                ):
+                    candidates.append(
+                        (
+                            image_info.get("width", 0) * image_info.get("height", 0),
+                            url,
+                            page,
+                            image_info,
+                        )
+                    )
+            if not candidates:
+                continue
+            _, image_url, page, image_info = max(candidates, key=lambda candidate: candidate[0])
+            with requests.get(
+                image_url, stream=True, timeout=(15, 60), headers=COMMONS_HEADERS
+            ) as image_response:
+                image_response.raise_for_status()
+                with open(filename, "wb") as handler:
+                    for chunk in image_response.iter_content(chunk_size=512 * 1024):
+                        if chunk:
+                            handler.write(chunk)
+            with Image.open(filename) as image:
+                image.verify()
+            metadata = image_info.get("extmetadata", {})
+
+            def metadata_value(key):
+                value = metadata.get(key, {}).get("value", "")
+                return html.unescape(re.sub(r"<[^>]*>", "", value)).strip()
+
+            title = page.get("title", "Wikimedia Commons image")
+            author = metadata_value("Artist") or metadata_value("Credit") or "Unknown author"
+            license_name = metadata_value("LicenseShortName") or "See Commons source"
+            source_url = image_info.get("descriptionurl", "")
+            credit = f"{title} — {author}, {license_name}; {source_url}"
+            print(f"استخدام صورة Wikimedia Commons: {title}")
+            return credit
+    except (requests.RequestException, ValueError, KeyError, OSError):
+        print("تعذر جلب صورة من Wikimedia Commons.")
+    return None
 
 def get_arabic_font(size):
     if size in ARABIC_FONTS:
@@ -312,9 +478,14 @@ for i, scene in enumerate(data["scenes"]):
     commons_video = download_commons_video(
         commons_query, commons_fallback_query, raw_video_prefix
     )
+    media_video = commons_video
+    if media_video is None:
+        media_video = download_archive_video(
+            commons_query or commons_fallback_query, raw_video_prefix
+        )
     scene_visual = None
-    if commons_video:
-        raw_video_file, commons_credit = commons_video
+    if media_video:
+        raw_video_file, media_credit = media_video
         try:
             source_clip = VideoFileClip(raw_video_file)
             if source_clip.duration < dur:
@@ -332,23 +503,21 @@ for i, scene in enumerate(data["scenes"]):
                 height=height,
             )
             scene_visual = fitted_clip.set_duration(dur)
-            commons_video_count += 1
-            if commons_credit not in commons_credits:
-                commons_credits.append(commons_credit)
+            if commons_video:
+                commons_video_count += 1
+            else:
+                archive_video_count += 1
+            if media_credit not in media_credits:
+                media_credits.append(media_credit)
         except Exception:
-            print("تعذرت معالجة فيديو Commons؛ سيتم استخدام الصورة الاحتياطية.")
+            print("تعذرت معالجة الفيديو؛ سيتم تجربة الصور المجانية.")
 
     if scene_visual is None:
-        img_prompt = requests.utils.quote(scene["image_prompt"])
-        img_url = f"https://image.pollinations.ai/prompt/{img_prompt}?width={width}&height={height}&nologo=true"
-        image_status = None
-
-        try:
-            res = requests.get(img_url, timeout=30)
-            image_status = res.status_code
-            if res.status_code == 200 and len(res.content) > 1000:
-                with open(raw_image_file, "wb") as handler:
-                    handler.write(res.content)
+        image_credit = download_commons_image(
+            commons_query, commons_fallback_query, raw_image_file
+        )
+        if image_credit:
+            try:
                 with Image.open(raw_image_file) as im:
                     im = im.convert("RGB")
                     w, h = im.size
@@ -357,17 +526,42 @@ for i, scene in enumerate(data["scenes"]):
                     )
                     resized = cropped.resize((width, height), Image.Resampling.LANCZOS)
                     resized.save(clean_image_file)
-                pollinations_image_count += 1
-            else:
-                raise requests.RequestException("فشل تحميل الصورة")
-        except requests.RequestException:
-            print(
-                f"تعذر تحميل صورة Pollinations (HTTP {image_status or 'network error'})."
-            )
-            Image.new("RGB", (width, height), color=(20, 35, 30)).save(clean_image_file)
-        except OSError:
-            print("ملف Pollinations المستلم ليس صورة صالحة؛ سيتم استخدام خلفية بسيطة.")
-            Image.new("RGB", (width, height), color=(20, 35, 30)).save(clean_image_file)
+                commons_image_count += 1
+                if image_credit not in media_credits:
+                    media_credits.append(image_credit)
+            except OSError:
+                image_credit = None
+
+        if not image_credit:
+            img_prompt = quote(scene["image_prompt"])
+            img_url = f"https://image.pollinations.ai/prompt/{img_prompt}?width={width}&height={height}&nologo=true"
+            image_status = None
+
+            try:
+                res = requests.get(img_url, timeout=30)
+                image_status = res.status_code
+                if res.status_code == 200 and len(res.content) > 1000:
+                    with open(raw_image_file, "wb") as handler:
+                        handler.write(res.content)
+                    with Image.open(raw_image_file) as im:
+                        im = im.convert("RGB")
+                        w, h = im.size
+                        cropped = im.crop(
+                            (int(w * 0.04), int(h * 0.04), int(w * 0.96), int(h * 0.92))
+                        )
+                        resized = cropped.resize((width, height), Image.Resampling.LANCZOS)
+                        resized.save(clean_image_file)
+                    pollinations_image_count += 1
+                else:
+                    raise requests.RequestException("فشل تحميل الصورة")
+            except requests.RequestException:
+                print(
+                    f"تعذر تحميل صورة Pollinations (HTTP {image_status or 'network error'})."
+                )
+                Image.new("RGB", (width, height), color=(20, 35, 30)).save(clean_image_file)
+            except OSError:
+                print("ملف Pollinations المستلم ليس صورة صالحة؛ سيتم استخدام خلفية بسيطة.")
+                Image.new("RGB", (width, height), color=(20, 35, 30)).save(clean_image_file)
 
         scene_visual = ImageClip(clean_image_file).set_duration(dur)
 
@@ -378,7 +572,7 @@ for i, scene in enumerate(data["scenes"]):
     ).set_duration(dur).set_audio(audio_clip)
     clips.append(scene_clip)
 
-if commons_video_count == 0 and pollinations_image_count == 0:
+if not (commons_video_count or archive_video_count or commons_image_count or pollinations_image_count):
     raise RuntimeError(
         "تعذر جلب أي فيديو أو صورة؛ أُلغي الإنشاء لتجنب نشر فيديو بخلفيات فارغة."
     )
@@ -398,8 +592,10 @@ final_video.write_videofile(output_filename, fps=24, codec="libx264", audio_code
 if os.environ.get("DRY_RUN", "").lower() == "true":
     print(
         f"تم إنشاء {output_filename} بنجاح؛ "
-        f"استخدمت {commons_video_count} مقطعاً من Wikimedia Commons "
-        f"و{pollinations_image_count} صورة من Pollinations."
+        f"المصادر: {commons_video_count} فيديو Commons، "
+        f"{archive_video_count} فيديو Internet Archive، "
+        f"{commons_image_count} صورة Commons، "
+        f"{pollinations_image_count} صورة Pollinations."
     )
     print("تشغيل تجريبي: تم تجاوز رفع الفيديو إلى YouTube.")
     sys.exit(0)
@@ -415,12 +611,12 @@ creds = Credentials(
 youtube = build("youtube", "v3", credentials=creds)
 
 title = data["title"]
-if commons_credits:
+if media_credits:
     data["description"] = (
         data["description"]
         + "\n\n"
-        + "مواد Wikimedia Commons المستخدمة:\n"
-        + "\n".join(f"- {credit}" for credit in commons_credits)
+        + "مصادر الوسائط وتراخيصها:\n"
+        + "\n".join(f"- {credit}" for credit in media_credits)
     )
 if VIDEO_TYPE == "short" and "#Shorts" not in title:
     title += " #Shorts"
