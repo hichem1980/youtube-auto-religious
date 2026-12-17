@@ -186,7 +186,10 @@ def get_arabic_font(size):
     if size in ARABIC_FONTS:
         return ARABIC_FONTS[size]
     font_paths = (
-        glob.glob("/usr/share/fonts/**/NotoSansArabic*-Regular.ttf", recursive=True)
+        glob.glob("/usr/share/fonts/**/NotoSansArabic*-Bold.ttf", recursive=True)
+        + glob.glob("/usr/share/fonts/**/NotoNaskhArabic*-Bold.ttf", recursive=True)
+        + ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
+        + glob.glob("/usr/share/fonts/**/NotoSansArabic*-Regular.ttf", recursive=True)
         + glob.glob("/usr/share/fonts/**/NotoNaskhArabic*-Regular.ttf", recursive=True)
         + ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
     )
@@ -200,29 +203,39 @@ def shape_arabic(text):
     return get_display(arabic_reshaper.reshape(text))
 
 def make_subtitle_image(text):
+    text = re.sub(r"[\u064b-\u065f\u0670]", "", text)
     font = get_arabic_font(max(38, int(min(width, height) * 0.048)))
     draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-    max_text_width = int(width * 0.86)
-    lines = []
-    current_line = ""
-    for word in text.split():
-        candidate = f"{current_line} {word}".strip()
-        if current_line and draw.textbbox((0, 0), shape_arabic(candidate), font=font)[2] > max_text_width:
-            lines.append(current_line)
-            current_line = word
-        else:
-            current_line = candidate
-    if current_line:
-        lines.append(current_line)
-
-    line_height = int(font.size * 1.55)
+    box_width = int(width * 0.8)
     padding_x, padding_y = 32, 22
-    box_width = min(
-        width - 40,
-        max(
-            draw.textbbox((0, 0), shape_arabic(line), font=font)[2] for line in lines
-        ) + padding_x * 2,
-    )
+    max_text_width = box_width - padding_x * 2
+
+    def wrap_lines(current_font):
+        lines = []
+        current_line = ""
+        for word in text.split():
+            candidate = f"{current_line} {word}".strip()
+            if current_line and draw.textbbox(
+                (0, 0), shape_arabic(candidate), font=current_font
+            )[2] > max_text_width:
+                lines.append(current_line)
+                current_line = word
+            else:
+                current_line = candidate
+        if current_line:
+            lines.append(current_line)
+        return lines
+
+    while True:
+        lines = wrap_lines(font)
+        if len(lines) <= 2 or font.size <= 28:
+            break
+        font = get_arabic_font(max(28, font.size - 2))
+    if len(lines) == 1 and len(text.split()) > 3:
+        words = text.split()
+        midpoint = (len(words) + 1) // 2
+        lines = [" ".join(words[:midpoint]), " ".join(words[midpoint:])]
+    line_height = int(font.size * 1.55)
     box_height = line_height * len(lines) + padding_y * 2
     overlay = Image.new("RGBA", (box_width, box_height), (0, 0, 0, 0))
     overlay_draw = ImageDraw.Draw(overlay)
