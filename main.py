@@ -84,6 +84,8 @@ async def generate_audio_with_fallback(text, filename):
 
 clips = []
 commons_credits = []
+commons_video_count = 0
+pollinations_image_count = 0
 width, height = (1080, 1920) if VIDEO_TYPE == "short" else (1920, 1080)
 
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
@@ -93,46 +95,58 @@ COMMONS_HEADERS = {
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".ogv", ".ogg", ".mov", ".mkv"}
 ARABIC_FONTS = {}
 
-def download_commons_video(query, filename_prefix):
+def download_commons_video(query, fallback_query, filename_prefix):
     try:
-        response = requests.get(
-            COMMONS_API_URL,
-            params={
-                "action": "query",
-                "format": "json",
-                "generator": "search",
-                "gsrsearch": f"filetype:video {query}",
-                "gsrnamespace": 6,
-                "gsrlimit": 15,
-                "prop": "imageinfo",
-                "iiprop": "url|size|mime|extmetadata",
-            },
-            timeout=30,
-            headers=COMMONS_HEADERS,
-        )
-        response.raise_for_status()
         candidates = []
-        pages = response.json().get("query", {}).get("pages", {})
-        for page in pages.values():
-            image_info = (page.get("imageinfo") or [{}])[0]
-            url = image_info.get("url", "")
-            extension = os.path.splitext(urlsplit(url).path)[1].lower()
-            if (
-                extension in VIDEO_EXTENSIONS
-                and image_info.get("mime", "").startswith("video/")
-                and image_info.get("size", 0) <= 250 * 1024 * 1024
-            ):
-                candidates.append(
-                    (
-                        image_info.get("width", 0) * image_info.get("height", 0),
-                        url,
-                        extension,
-                        page.get("title", "Wikimedia Commons video"),
-                        image_info.get("descriptionurl", ""),
-                        image_info.get("extmetadata", {}),
+        for search_query in dict.fromkeys((query, fallback_query)):
+            response = requests.get(
+                COMMONS_API_URL,
+                params={
+                    "action": "query",
+                    "format": "json",
+                    "generator": "search",
+                    "gsrsearch": f"filetype:video {search_query}",
+                    "gsrnamespace": 6,
+                    "gsrlimit": 15,
+                    "prop": "imageinfo",
+                    "iiprop": "url|size|mime|extmetadata",
+                },
+                timeout=30,
+                headers=COMMONS_HEADERS,
+            )
+            response.raise_for_status()
+            api_data = response.json()
+            if "error" in api_data:
+                error_code = api_data["error"].get("code", "unknown")
+                print(f"Wikimedia Commons API error: {error_code}")
+                continue
+            pages = api_data.get("query", {}).get("pages", {})
+            for page in pages.values():
+                image_info = (page.get("imageinfo") or [{}])[0]
+                url = image_info.get("url", "")
+                extension = os.path.splitext(urlsplit(url).path)[1].lower()
+                if (
+                    extension in VIDEO_EXTENSIONS
+                    and image_info.get("mime", "").startswith("video/")
+                    and image_info.get("size", 0) <= 250 * 1024 * 1024
+                ):
+                    candidates.append(
+                        (
+                            image_info.get("width", 0) * image_info.get("height", 0),
+                            url,
+                            extension,
+                            page.get("title", "Wikimedia Commons video"),
+                            image_info.get("descriptionurl", ""),
+                            image_info.get("extmetadata", {}),
+                        )
                     )
-                )
+            if candidates:
+                break
         if not candidates:
+            print(
+                f"لم يعثر Wikimedia Commons على فيديو مناسب لعبارة: {query} "
+                f"أو {fallback_query}."
+            )
             return None
 
         _, video_url, extension, title, source_url, metadata = max(
@@ -162,6 +176,7 @@ def download_commons_video(query, filename_prefix):
             credit += f" ({license_url})"
         if source_url:
             credit += f"; {source_url}"
+        print(f"استخدام فيديو Commons: {title}")
         return filename, credit
     except (requests.RequestException, ValueError, KeyError):
         print("تعذر جلب فيديو من Wikimedia Commons؛ سيتم استخدام الصورة الاحتياطية.")
@@ -278,7 +293,12 @@ for i, scene in enumerate(data["scenes"]):
     dur = audio_clip.duration + 0.3
 
     commons_query = str(scene.get("video_query", "")).strip() or "desert nature sky mosque"
-    commons_video = download_commons_video(commons_query, raw_video_prefix)
+    commons_fallback_query = (
+        "nature landscape", "desert", "sky clouds", "mosque exterior"
+    )[i % 4]
+    commons_video = download_commons_video(
+        commons_query, commons_fallback_query, raw_video_prefix
+    )
     scene_visual = None
     if commons_video:
         raw_video_file, commons_credit = commons_video
@@ -299,6 +319,7 @@ for i, scene in enumerate(data["scenes"]):
                 height=height,
             )
             scene_visual = fitted_clip.set_duration(dur)
+            commons_video_count += 1
             if commons_credit not in commons_credits:
                 commons_credits.append(commons_credit)
         except Exception:
@@ -307,9 +328,11 @@ for i, scene in enumerate(data["scenes"]):
     if scene_visual is None:
         img_prompt = requests.utils.quote(scene["image_prompt"])
         img_url = f"https://image.pollinations.ai/prompt/{img_prompt}?width={width}&height={height}&nologo=true"
+        image_status = None
 
         try:
             res = requests.get(img_url, timeout=30)
+            image_status = res.status_code
             if res.status_code == 200 and len(res.content) > 1000:
                 with open(raw_image_file, "wb") as handler:
                     handler.write(res.content)
@@ -321,10 +344,16 @@ for i, scene in enumerate(data["scenes"]):
                     )
                     resized = cropped.resize((width, height), Image.Resampling.LANCZOS)
                     resized.save(clean_image_file)
+                pollinations_image_count += 1
             else:
                 raise requests.RequestException("فشل تحميل الصورة")
-        except (requests.RequestException, OSError):
-            print("تعذر تحميل الصورة الاحتياطية؛ سيتم استخدام خلفية بسيطة.")
+        except requests.RequestException:
+            print(
+                f"تعذر تحميل صورة Pollinations (HTTP {image_status or 'network error'})."
+            )
+            Image.new("RGB", (width, height), color=(20, 35, 30)).save(clean_image_file)
+        except OSError:
+            print("ملف Pollinations المستلم ليس صورة صالحة؛ سيتم استخدام خلفية بسيطة.")
             Image.new("RGB", (width, height), color=(20, 35, 30)).save(clean_image_file)
 
         scene_visual = ImageClip(clean_image_file).set_duration(dur)
@@ -335,6 +364,11 @@ for i, scene in enumerate(data["scenes"]):
         [moving_scene, *subtitle_layers], size=(width, height)
     ).set_duration(dur).set_audio(audio_clip)
     clips.append(scene_clip)
+
+if commons_video_count == 0 and pollinations_image_count == 0:
+    raise RuntimeError(
+        "تعذر جلب أي فيديو أو صورة؛ أُلغي الإنشاء لتجنب نشر فيديو بخلفيات فارغة."
+    )
 
 transition_duration = 0.3
 transitioned_clips = [
@@ -351,7 +385,8 @@ final_video.write_videofile(output_filename, fps=24, codec="libx264", audio_code
 if os.environ.get("DRY_RUN", "").lower() == "true":
     print(
         f"تم إنشاء {output_filename} بنجاح؛ "
-        f"استخدمت {len(commons_credits)} مقاطع من Wikimedia Commons."
+        f"استخدمت {commons_video_count} مقطعاً من Wikimedia Commons "
+        f"و{pollinations_image_count} صورة من Pollinations."
     )
     print("تشغيل تجريبي: تم تجاوز رفع الفيديو إلى YouTube.")
     sys.exit(0)
