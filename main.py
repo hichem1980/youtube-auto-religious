@@ -348,6 +348,14 @@ final_video = concatenate_videoclips(
 output_filename = "final_output.mp4"
 final_video.write_videofile(output_filename, fps=24, codec="libx264", audio_codec="aac")
 
+if os.environ.get("DRY_RUN", "").lower() == "true":
+    print(
+        f"تم إنشاء {output_filename} بنجاح؛ "
+        f"استخدمت {len(commons_credits)} مقاطع من Wikimedia Commons."
+    )
+    print("تشغيل تجريبي: تم تجاوز رفع الفيديو إلى YouTube.")
+    sys.exit(0)
+
 creds = Credentials(
     None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
