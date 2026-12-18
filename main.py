@@ -87,6 +87,7 @@ clips = []
 media_credits = []
 commons_video_count = 0
 archive_video_count = 0
+fal_image_count = 0
 commons_image_count = 0
 pollinations_image_count = 0
 width, height = (1080, 1920) if VIDEO_TYPE == "short" else (1920, 1080)
@@ -100,6 +101,7 @@ COMMONS_HEADERS = {
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".ogv", ".ogg", ".mov", ".mkv"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ARABIC_FONTS = {}
+FAL_MODEL_URL = "https://queue.fal.run/fal-ai/flux/schnell"
 
 def download_commons_video(query, fallback_query, filename_prefix):
     try:
@@ -348,6 +350,72 @@ def download_commons_image(query, fallback_query, filename):
         print("تعذر جلب صورة من Wikimedia Commons.")
     return None
 
+def download_fal_image(prompt, filename):
+    api_key = os.environ.get("FAL_KEY")
+    if not api_key:
+        return False
+
+    headers = {"Authorization": f"Key {api_key}"}
+    try:
+        response = requests.post(
+            FAL_MODEL_URL,
+            headers=headers,
+            json={
+                "prompt": prompt,
+                "image_size": "portrait_16_9" if VIDEO_TYPE == "short" else "landscape_16_9",
+                "num_inference_steps": 4,
+                "num_images": 1,
+                "output_format": "jpeg",
+                "enable_safety_checker": True,
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        job = response.json()
+        status_url = job.get("status_url")
+        result_url = job.get("response_url")
+        if not status_url or not result_url:
+            print("استجابة fal.ai لا تحتوي على روابط حالة ونتيجة صالحة.")
+            return False
+
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            status_response = requests.get(
+                status_url, headers=headers, params={"logs": "1"}, timeout=30
+            )
+            status_response.raise_for_status()
+            status = status_response.json().get("status")
+            if status == "COMPLETED":
+                break
+            if status in ("FAILED", "CANCELLED"):
+                print(f"فشل توليد صورة fal.ai: {status}")
+                return False
+            time.sleep(2)
+        else:
+            print("انتهت مهلة انتظار توليد صورة fal.ai.")
+            return False
+
+        result_response = requests.get(result_url, headers=headers, timeout=30)
+        result_response.raise_for_status()
+        image_url = result_response.json().get("images", [{}])[0].get("url")
+        if not image_url:
+            print("لم يُرجع fal.ai رابطاً للصورة.")
+            return False
+
+        with requests.get(image_url, stream=True, timeout=(15, 60)) as image_response:
+            image_response.raise_for_status()
+            with open(filename, "wb") as handler:
+                for chunk in image_response.iter_content(chunk_size=512 * 1024):
+                    if chunk:
+                        handler.write(chunk)
+        with Image.open(filename) as image:
+            image.verify()
+        print("تم توليد صورة المشهد عبر FLUX من fal.ai.")
+        return True
+    except (requests.RequestException, ValueError, KeyError, TypeError, OSError) as error:
+        print(f"تعذر توليد صورة عبر fal.ai؛ سيتم تجربة المصادر المجانية: {error}")
+        return False
+
 def get_arabic_font(size):
     if size in ARABIC_FONTS:
         return ARABIC_FONTS[size]
@@ -514,10 +582,8 @@ for i, scene in enumerate(data["scenes"]):
             print("تعذرت معالجة الفيديو؛ سيتم تجربة الصور المجانية.")
 
     if scene_visual is None:
-        image_credit = download_commons_image(
-            commons_query, commons_fallback_query, raw_image_file
-        )
-        if image_credit:
+        image_ready = download_fal_image(scene["image_prompt"], raw_image_file)
+        if image_ready:
             try:
                 with Image.open(raw_image_file) as im:
                     im = im.convert("RGB")
@@ -527,13 +593,34 @@ for i, scene in enumerate(data["scenes"]):
                     )
                     resized = cropped.resize((width, height), Image.Resampling.LANCZOS)
                     resized.save(clean_image_file)
-                commons_image_count += 1
-                if image_credit not in media_credits:
-                    media_credits.append(image_credit)
             except OSError:
-                image_credit = None
+                print("تعذرت معالجة صورة fal.ai؛ سيتم تجربة المصادر المجانية.")
+                image_ready = False
+            else:
+                fal_image_count += 1
 
-        if not image_credit:
+        if not image_ready:
+            image_credit = download_commons_image(
+                commons_query, commons_fallback_query, raw_image_file
+            )
+            if image_credit:
+                try:
+                    with Image.open(raw_image_file) as im:
+                        im = im.convert("RGB")
+                        w, h = im.size
+                        cropped = im.crop(
+                            (int(w * 0.04), int(h * 0.04), int(w * 0.96), int(h * 0.92))
+                        )
+                        resized = cropped.resize((width, height), Image.Resampling.LANCZOS)
+                        resized.save(clean_image_file)
+                    commons_image_count += 1
+                    if image_credit not in media_credits:
+                        media_credits.append(image_credit)
+                    image_ready = True
+                except OSError:
+                    image_ready = False
+
+        if not image_ready:
             img_prompt = quote(scene["image_prompt"])
             img_url = f"https://image.pollinations.ai/prompt/{img_prompt}?width={width}&height={height}&nologo=true"
             image_status = None
@@ -573,7 +660,13 @@ for i, scene in enumerate(data["scenes"]):
     ).set_duration(dur).set_audio(audio_clip)
     clips.append(scene_clip)
 
-if not (commons_video_count or archive_video_count or commons_image_count or pollinations_image_count):
+if not (
+    commons_video_count
+    or archive_video_count
+    or fal_image_count
+    or commons_image_count
+    or pollinations_image_count
+):
     raise RuntimeError(
         "تعذر جلب أي فيديو أو صورة؛ أُلغي الإنشاء لتجنب نشر فيديو بخلفيات فارغة."
     )
@@ -595,6 +688,7 @@ if os.environ.get("DRY_RUN", "").lower() == "true":
         f"تم إنشاء {output_filename} بنجاح؛ "
         f"المصادر: {commons_video_count} فيديو Commons، "
         f"{archive_video_count} فيديو Internet Archive، "
+        f"{fal_image_count} صورة FLUX، "
         f"{commons_image_count} صورة Commons، "
         f"{pollinations_image_count} صورة Pollinations."
     )
