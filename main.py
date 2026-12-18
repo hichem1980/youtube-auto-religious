@@ -366,7 +366,8 @@ def get_arabic_font(size):
     raise FileNotFoundError("لم يُعثر على خط عربي؛ ثبّت fonts-noto-core على الخادم.")
 
 def shape_arabic(text):
-    return get_display(arabic_reshaper.reshape(text))
+    shaped_text = arabic_reshaper.reshape(text)
+    return get_display(shaped_text, base_dir="R")
 
 def make_subtitle_image(text):
     text = re.sub(r"[\u064b-\u065f\u0670]", "", text)
