@@ -352,6 +352,21 @@ def render_parallax_scene(biome, mood, width, height, duration, output_path):
                     
                 draw.ellipse([px - pr, py - pr, px + pr, py + pr], fill=p_color)
                 
+            if biome in ["sea", "mosque_night", "dawn"]:
+                arr = np.array(img)
+                half_h = height // 2
+                for dst_y in range(half_h, height):
+                    src_y = 2 * half_h - dst_y
+                    if src_y < 0:
+                        src_y = 0
+                    if src_y >= half_h:
+                        src_y = half_h - 1
+                    x_indices = np.arange(width)
+                    wave = (4.0 * np.sin(dst_y * 0.08 + f * 0.15 + x_indices * 0.02)).astype(int)
+                    src_x = np.clip(x_indices + wave, 0, width - 1)
+                    arr[dst_y, :, :] = arr[src_y, src_x, :]
+                img = Image.fromarray(arr)
+                
             proc.stdin.write(img.tobytes())
             
         proc.stdin.close()
