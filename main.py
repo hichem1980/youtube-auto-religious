@@ -41,10 +41,12 @@ prompt = f"""
   "scenes": [
     {{
       "narration": "النص الصوتي الذي سيقرأه المعلق في هذا المشهد باللغة العربية الفصحى المشكولة جزئياً لضبط النطق",
-      "image_prompt": "Precise English description matching the specific event and location, strictly no human faces or prophets, cinematic 4k style, nature, architecture, desert, mosques, light"
+      "image_prompt": "Precise English description matching the specific event and location, strictly no human faces or prophets, cinematic 4k style, nature, architecture, desert, mosques, light",
+      "biome": "desert"
     }}
   ]
 }}
+ملاحظة هامة: حقل "biome" يجب أن يكون إحدى القيم التالية حصراً لكل مشهد: desert, sea, mountains, mosque_night, cave, dawn. مع الالتزام التام بعدم وجود أي وجوه بشرية أو أنبياء.
 """
 
 models_to_try = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.0-flash']
@@ -181,6 +183,148 @@ def make_subtitle_clips(narration, audio_duration):
         )
     return subtitle_clips
 
+def render_parallax_scene(biome, width, height, duration, output_path):
+    fps = 24
+    total_frames = int(duration * fps)
+    
+    if biome == "desert":
+        sky_top = (20, 10, 40)
+        sky_bottom = (200, 120, 50)
+        sun_moon_color = (255, 220, 100)
+        bg_hills_color = (140, 80, 40)
+        mid_color = (180, 100, 50)
+    elif biome == "sea":
+        sky_top = (10, 20, 50)
+        sky_bottom = (70, 130, 180)
+        sun_moon_color = (240, 240, 200)
+        bg_hills_color = (30, 60, 90)
+        mid_color = (40, 90, 140)
+    elif biome == "mountains":
+        sky_top = (15, 20, 35)
+        sky_bottom = (110, 130, 160)
+        sun_moon_color = (250, 240, 200)
+        bg_hills_color = (60, 70, 90)
+        mid_color = (80, 90, 110)
+    elif biome == "mosque_night":
+        sky_top = (5, 5, 20)
+        sky_bottom = (30, 30, 70)
+        sun_moon_color = (240, 240, 220)
+        bg_hills_color = (20, 20, 40)
+        mid_color = (45, 45, 75)
+    elif biome == "cave":
+        sky_top = (5, 5, 10)
+        sky_bottom = (30, 20, 15)
+        sun_moon_color = (180, 200, 220)
+        bg_hills_color = (15, 10, 10)
+        mid_color = (35, 25, 20)
+    else: # dawn
+        sky_top = (30, 20, 60)
+        sky_bottom = (235, 150, 100)
+        sun_moon_color = (255, 240, 150)
+        bg_hills_color = (90, 60, 80)
+        mid_color = (140, 90, 100)
+        
+    cmd = [
+        "ffmpeg", "-y",
+        "-f", "rawvideo",
+        "-vcodec", "rawvideo",
+        "-s", f"{width}x{height}",
+        "-pix_fmt", "rgb24",
+        "-r", str(fps),
+        "-i", "-",
+        "-c:v", "libx264",
+        "-pix_fmt", "yuv420p",
+        "-r", str(fps),
+        output_path
+    ]
+    
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    
+    try:
+        for f in range(total_frames):
+            img = Image.new("RGB", (width, height))
+            draw = ImageDraw.Draw(img)
+            
+            # Layer 1: Gradient sky and stars/glow
+            for y in range(height):
+                r = int(sky_top[0] + (sky_bottom[0] - sky_top[0]) * (y / height))
+                g = int(sky_top[1] + (sky_bottom[1] - sky_top[1]) * (y / height))
+                b = int(sky_top[2] + (sky_bottom[2] - sky_top[2]) * (y / height))
+                draw.line([(0, y), (width, y)], fill=(r, g, b))
+                
+            np.random.seed(42)
+            star_offset = int((f * 0.1) % width)
+            for _ in range(50):
+                sx = (np.random.randint(0, width) - star_offset) % width
+                sy = np.random.randint(0, int(height * 0.6))
+                brightness = int(150 + 100 * np.sin(f * 0.1 + sx))
+                draw.point((sx, sy), fill=(brightness, brightness, brightness))
+                
+            # Layer 2: Moon or sun with light rays
+            obj_x = int(width * 0.75 - (f * 0.2) % (width * 0.1))
+            obj_y = int(height * 0.25)
+            obj_r = int(min(width, height) * 0.08)
+            draw.ellipse([obj_x - obj_r, obj_y - obj_r, obj_x + obj_r, obj_y + obj_r], fill=sun_moon_color)
+            
+            # Layer 3: Distant mountains or sand dunes
+            l3_offset = int((f * 0.5) % width)
+            pts = [(0, int(height * 0.65))]
+            for x in range(0, width + 100, 50):
+                hx = (x - l3_offset)
+                hy = int(height * 0.55 + 40 * np.sin(x * 0.01 + 1))
+                pts.append((hx, hy))
+            pts.extend([(width, height), (0, height)])
+            draw.polygon(pts, fill=bg_hills_color)
+            
+            # Layer 4: Middle layer according to biome
+            l4_offset = int((f * 1.0) % width)
+            pts4 = [(0, int(height * 0.8))]
+            if biome == "sea":
+                for x in range(0, width + 100, 30):
+                    wx = (x - l4_offset)
+                    wy = int(height * 0.75 + 25 * np.sin(x * 0.03 + f * 0.2))
+                    pts4.append((wx, wy))
+            elif biome == "mosque_night":
+                for x in range(0, width + 150, 80):
+                    mx = (x - l4_offset)
+                    my = int(height * 0.68)
+                    draw.rectangle([mx, my, mx + 40, height], fill=mid_color)
+                    draw.arc([mx - 10, my - 20, mx + 50, my + 20], 0, 180, fill=mid_color, width=5)
+            elif biome == "cave":
+                draw.rectangle([0, 0, width, height], outline=(10, 5, 5), width=40)
+            else:
+                for x in range(0, width + 100, 40):
+                    mx = (x - l4_offset)
+                    my = int(height * 0.7 + 30 * np.cos(x * 0.02))
+                    pts4.append((mx, my))
+            pts4.extend([(width, height), (0, height)])
+            if biome != "cave":
+                draw.polygon(pts4, fill=mid_color)
+                
+            # Layer 5: Foreground golden light particles
+            np.random.seed(100 + f)
+            for _ in range(30):
+                px = int((np.random.randint(0, width) - f * 2.5) % width)
+                py = int(height * 0.5 + np.random.randint(0, int(height * 0.5)))
+                pr = np.random.randint(2, 6)
+                draw.ellipse([px - pr, py - pr, px + pr, py + pr], fill=(255, 230, 150))
+                
+            proc.stdin.write(img.tobytes())
+            
+        proc.stdin.close()
+        proc.wait()
+        if proc.returncode != 0:
+            raise Exception(f"FFmpeg rawvideo failed with exit code {proc.returncode}")
+    except Exception as e:
+        if proc.stdin:
+            try:
+                proc.stdin.close()
+            except:
+                pass
+        if proc.poll() is None:
+            proc.terminate()
+        raise e
+
 for i, scene in enumerate(data["scenes"]):
     audio_file = f"audio_{i}.mp3"
     raw_image_file = f"raw_image_{i}.jpg"
@@ -192,44 +336,47 @@ for i, scene in enumerate(data["scenes"]):
     audio_clip = AudioFileClip(audio_file)
     dur = audio_clip.duration + 0.3
 
-    img_prompt = quote(scene.get("image_prompt", "Islamic historical landscape architecture, cinematic 4k"))
-    img_url = f"https://image.pollinations.ai/prompt/{img_prompt}?width={width}&height={height}&nologo=true"
-
+    biome = scene.get("biome", "desert")
+    rendered_parallax = False
     try:
-        res = requests.get(img_url, timeout=30)
-        if res.status_code == 200 and len(res.content) > 1000:
-            with open(raw_image_file, "wb") as handler:
-                handler.write(res.content)
-            with Image.open(raw_image_file) as im:
-                im = im.convert("RGB")
-                w, h = im.size
-                # Crop 6% from edges to remove watermark
-                cropped = im.crop((int(w * 0.06), int(h * 0.06), int(w * 0.94), int(h * 0.94)))
-                resized = cropped.resize((width, height), Image.Resampling.LANCZOS)
-                resized.save(clean_image_file)
-            pollinations_image_count += 1
-        else:
-            raise requests.RequestException("Pollinations failed")
-    except Exception:
-        print(f"تعذر تحميل صورة Pollinations للمشهد {i}؛ استخدام خلفية احتياطية.")
-        Image.new("RGB", (width, height), color=(20, 35, 30)).save(clean_image_file)
+        render_parallax_scene(biome, width, height, dur, raw_video_file)
+        rendered_parallax = True
+    except Exception as e:
+        print(f"تعذر توليد مشهد 2D Parallax للمشهد {i}: {e}. استخدام الصورة السابقة كخطة بديلة.")
+        img_prompt = quote(scene.get("image_prompt", "Islamic historical landscape architecture, cinematic 4k"))
+        img_url = f"https://image.pollinations.ai/prompt/{img_prompt}?width={width}&height={height}&nologo=true"
+        try:
+            res = requests.get(img_url, timeout=30)
+            if res.status_code == 200 and len(res.content) > 1000:
+                with open(raw_image_file, "wb") as handler:
+                    handler.write(res.content)
+                with Image.open(raw_image_file) as im:
+                    im = im.convert("RGB")
+                    w, h = im.size
+                    cropped = im.crop((int(w * 0.06), int(h * 0.06), int(w * 0.94), int(h * 0.94)))
+                    resized = cropped.resize((width, height), Image.Resampling.LANCZOS)
+                    resized.save(clean_image_file)
+                pollinations_image_count += 1
+            else:
+                raise requests.RequestException("Pollinations failed")
+        except Exception:
+            Image.new("RGB", (width, height), color=(20, 35, 30)).save(clean_image_file)
 
-    # Apply smooth zoompan motion via FFmpeg
-    fps = 24
-    total_frames = int(dur * fps)
-    x_expr = "(iw-iw/zoom)*on/max(1,d-1)" if i % 2 == 0 else "(iw-iw/zoom)*(1-on/max(1,d-1))"
-    cmd = [
-        "ffmpeg", "-y",
-        "-loop", "1",
-        "-i", clean_image_file,
-        "-t", str(dur),
-        "-vf", f"zoompan=z='min(zoom+0.002,1.22)':x='{x_expr}':y='(ih-ih/zoom)/2':d={total_frames}:s={width}x{height}:fps={fps},setsar=1",
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        "-r", str(fps),
-        raw_video_file
-    ]
-    subprocess.run(cmd, check=True)
+        fps = 24
+        total_frames = int(dur * fps)
+        x_expr = "(iw-iw/zoom)*on/max(1,d-1)" if i % 2 == 0 else "(iw-iw/zoom)*(1-on/max(1,d-1))"
+        cmd = [
+            "ffmpeg", "-y",
+            "-loop", "1",
+            "-i", clean_image_file,
+            "-t", str(dur),
+            "-vf", f"zoompan=z='min(zoom+0.002,1.22)':x='{x_expr}':y='(ih-ih/zoom)/2':d={total_frames}:s={width}x{height}:fps={fps},setsar=1",
+            "-c:v", "libx264",
+            "-pix_fmt", "yuv420p",
+            "-r", str(fps),
+            raw_video_file
+        ]
+        subprocess.run(cmd, check=True)
 
     scene_visual = VideoFileClip(raw_video_file).set_duration(dur)
     subtitle_layers = make_subtitle_clips(scene["narration"], audio_clip.duration)
@@ -237,9 +384,6 @@ for i, scene in enumerate(data["scenes"]):
         [scene_visual, *subtitle_layers], size=(width, height)
     ).set_duration(dur).set_audio(audio_clip)
     clips.append(scene_clip)
-
-if pollinations_image_count == 0:
-    print("تحذير: لم يتم توليد صور عبر Pollinations، ولكن سيتم المتابعة.")
 
 transition_duration = 0.3
 transitioned_clips = [
@@ -271,8 +415,13 @@ subprocess.run(ambient_cmd, check=True)
 if os.path.exists(temp_output):
     os.remove(temp_output)
 
+title = data["title"]
+description = data["description"]
+with open("history.txt", "a", encoding="utf-8") as f:
+    f.write(f"Title: {title}\nDescription: {description}\n---\n")
+
 if os.environ.get("DRY_RUN", "").lower() == "true":
-    print(f"تم إنشاء {output_filename} بنجاح عبر صور Pollinations وحركة Zoompan لـ FFmpeg.")
+    print(f"تم إنشاء {output_filename} بنجاح عبر مولّد 2D Parallax وحركة FFmpeg.")
     sys.exit(0)
 
 creds = Credentials(
@@ -285,14 +434,13 @@ creds = Credentials(
 
 youtube = build("youtube", "v3", credentials=creds)
 
-title = data["title"]
 if VIDEO_TYPE == "short" and "#Shorts" not in title:
     title += " #Shorts"
 
 request_body = {
     "snippet": {
         "title": title[:100],
-        "description": data["description"],
+        "description": description,
         "categoryId": "27"
     },
     "status": {
