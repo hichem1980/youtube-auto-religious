@@ -577,7 +577,7 @@ class ParallaxRenderer:
 # --------------------------------------------------------------------------
 def fetch_ai_image(prompt, out_path, seed):
     full_prompt = f"{prompt}, no people, no faces, no text, cinematic lighting, highly detailed"
-    url = (f"https://image.pollinations.ai/prompt/{quote(full_prompt)}"
+    url = (f"https://pollinations.ai{quote(full_prompt)}"
            f"?width={WIDTH}&height={HEIGHT}&nologo=true&seed={seed}")
     for _ in range(3):
         try:
