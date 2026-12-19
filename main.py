@@ -1,3 +1,6 @@
+import numpy as np
+from PIL import Image, ImageDraw
+from io import BytesIO
 import os
 import sys
 import json
@@ -70,12 +73,34 @@ for i, scene in enumerate(data["scenes"]):
     img_prompt = requests.utils.quote(scene["image_prompt"])
     base_img_url = "https://" + "image.pollinations.ai/prompt/"
     img_url = f"{base_img_url}{img_prompt}?width={width}&height={height}&nologo=true"
-    img_data = requests.get(img_url).content
-    with open(image_file, 'wb') as handler:
-        handler.write(img_data)
-        
+    
+    img = None
+    try:
+        resp = requests.get(img_url, timeout=30)
+        if resp.status_code == 200:
+            img_data = resp.content
+            img = Image.open(BytesIO(img_data))
+            img = img.convert("RGB")
+            img.save(image_file, "JPEG")
+    except Exception as e:
+        print(f"تعذر تحميل أو معالجة الصورة للمشهد {i}: {e}")
+        img = None
+
+    if img is None:
+        # إنشاء خلفية متدرجة بديلة بـ Pillow عند فشل التحميل أو تلف الملف
+        img = Image.new("RGB", (width, height))
+        draw = ImageDraw.Draw(img)
+        for y in range(height):
+            factor = y / height
+            r = int(15 * (1 - factor) + 5 * factor)
+            g = int(23 * (1 - factor) + 8 * factor)
+            b = int(42 * (1 - factor) + 15 * factor)
+            draw.line([(0, y), (width, y)], fill=(r, g, b))
+        img.save(image_file, "JPEG")
+
+    np_img = np.array(img)
     audio_clip = AudioFileClip(audio_file)
-    img_clip = ImageClip(image_file).set_duration(audio_clip.duration)
+    img_clip = ImageClip(np_img).set_duration(audio_clip.duration)
     video_clip = img_clip.set_audio(audio_clip)
     clips.append(video_clip)
 
