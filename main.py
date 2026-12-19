@@ -42,11 +42,12 @@ prompt = f"""
     {{
       "narration": "النص الصوتي الذي سيقرأه المعلق في هذا المشهد باللغة العربية الفصحى المشكولة جزئياً لضبط النطق",
       "image_prompt": "Precise English description matching the specific event and location, strictly no human faces or prophets, cinematic 4k style, nature, architecture, desert, mosques, light",
-      "biome": "desert"
+      "biome": "desert",
+      "mood": "calm"
     }}
   ]
 }}
-ملاحظة هامة: حقل "biome" يجب أن يكون إحدى القيم التالية حصراً لكل مشهد: desert, sea, mountains, mosque_night, cave, dawn. مع الالتزام التام بعدم وجود أي وجوه بشرية أو أنبياء.
+ملاحظة هامة: حقل "biome" يجب أن يكون إحدى القيم التالية حصراً لكل مشهد: desert, sea, mountains, mosque_night, cave, dawn. وحقل "mood" يجب أن يكون إحدى القيم التالية حصراً لكل مشهد: calm, awe, tension, hope, mercy. مع الالتزام التام بعدم وجود أي وجوه بشرية أو أنبياء.
 """
 
 models_to_try = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.0-flash']
@@ -183,7 +184,7 @@ def make_subtitle_clips(narration, audio_duration):
         )
     return subtitle_clips
 
-def render_parallax_scene(biome, width, height, duration, output_path):
+def render_parallax_scene(biome, mood, width, height, duration, output_path):
     fps = 24
     total_frames = int(duration * fps)
     
@@ -223,6 +224,29 @@ def render_parallax_scene(biome, width, height, duration, output_path):
         sun_moon_color = (255, 240, 150)
         bg_hills_color = (90, 60, 80)
         mid_color = (140, 90, 100)
+
+    # Adjust colors and speeds based on mood
+    speed_mult = 1.0
+    if mood == "calm":
+        speed_mult = 0.6
+        sky_top = tuple(max(0, min(255, c + 5)) for c in sky_top)
+    elif mood == "awe":
+        speed_mult = 0.8
+        sky_top = tuple(max(0, min(255, c + 15)) for c in sky_top)
+        sun_moon_color = tuple(max(0, min(255, c + 30)) for c in sun_moon_color)
+    elif mood == "tension":
+        speed_mult = 1.6
+        sky_top = tuple(max(0, min(255, c - 10)) for c in sky_top)
+        sky_bottom = tuple(max(0, min(255, c - 20)) for c in sky_bottom)
+        bg_hills_color = tuple(max(0, min(255, c - 15)) for c in bg_hills_color)
+    elif mood == "hope":
+        speed_mult = 1.2
+        sky_bottom = tuple(max(0, min(255, c + 25)) for c in sky_bottom)
+        sun_moon_color = tuple(max(0, min(255, c + 25)) for c in sun_moon_color)
+    elif mood == "mercy":
+        speed_mult = 0.7
+        sky_bottom = tuple(max(0, min(255, c + 15)) for c in sky_bottom)
+        mid_color = tuple(max(0, min(255, c + 15)) for c in mid_color)
         
     cmd = [
         "ffmpeg", "-y",
@@ -253,7 +277,7 @@ def render_parallax_scene(biome, width, height, duration, output_path):
                 draw.line([(0, y), (width, y)], fill=(r, g, b))
                 
             np.random.seed(42)
-            star_offset = int((f * 0.1) % width)
+            star_offset = int((f * 0.1 * speed_mult) % width)
             for _ in range(50):
                 sx = (np.random.randint(0, width) - star_offset) % width
                 sy = np.random.randint(0, int(height * 0.6))
@@ -267,7 +291,7 @@ def render_parallax_scene(biome, width, height, duration, output_path):
             draw.ellipse([obj_x - obj_r, obj_y - obj_r, obj_x + obj_r, obj_y + obj_r], fill=sun_moon_color)
             
             # Layer 3: Distant mountains or sand dunes
-            l3_offset = int((f * 0.5) % width)
+            l3_offset = int((f * 0.5 * speed_mult) % width)
             pts = [(0, int(height * 0.65))]
             for x in range(0, width + 100, 50):
                 hx = (x - l3_offset)
@@ -277,7 +301,7 @@ def render_parallax_scene(biome, width, height, duration, output_path):
             draw.polygon(pts, fill=bg_hills_color)
             
             # Layer 4: Middle layer according to biome
-            l4_offset = int((f * 1.0) % width)
+            l4_offset = int((f * 1.0 * speed_mult) % width)
             pts4 = [(0, int(height * 0.8))]
             if biome == "sea":
                 for x in range(0, width + 100, 30):
@@ -301,13 +325,32 @@ def render_parallax_scene(biome, width, height, duration, output_path):
             if biome != "cave":
                 draw.polygon(pts4, fill=mid_color)
                 
-            # Layer 5: Foreground golden light particles
+            # Layer 5: Weather and atmospheric particles based on biome and mood
             np.random.seed(100 + f)
-            for _ in range(30):
-                px = int((np.random.randint(0, width) - f * 2.5) % width)
-                py = int(height * 0.5 + np.random.randint(0, int(height * 0.5)))
+            particle_count = 30 if mood != "tension" else 60
+            particle_speed = 2.5 * speed_mult
+            if mood == "tension":
+                particle_speed *= 1.8
+            
+            for _ in range(particle_count):
+                px = int((np.random.randint(0, width) - f * particle_speed) % width)
+                py = int(height * 0.4 + np.random.randint(0, int(height * 0.6)))
                 pr = np.random.randint(2, 6)
-                draw.ellipse([px - pr, py - pr, px + pr, py + pr], fill=(255, 230, 150))
+                
+                if biome == "desert":
+                    p_color = (230, 200, 140) if mood != "tension" else (180, 120, 80)
+                elif biome == "sea":
+                    p_color = (150, 200, 255) if mood != "tension" else (100, 150, 200)
+                elif biome == "mountains":
+                    p_color = (200, 210, 230)
+                elif biome == "mosque_night":
+                    p_color = (255, 240, 180) if mood in ["hope", "mercy", "awe"] else (180, 180, 200)
+                elif biome == "cave":
+                    p_color = (180, 220, 200) if mood == "hope" else (120, 140, 150)
+                else: # dawn
+                    p_color = (255, 220, 180)
+                    
+                draw.ellipse([px - pr, py - pr, px + pr, py + pr], fill=p_color)
                 
             proc.stdin.write(img.tobytes())
             
@@ -337,9 +380,10 @@ for i, scene in enumerate(data["scenes"]):
     dur = audio_clip.duration + 0.3
 
     biome = scene.get("biome", "desert")
+    mood = scene.get("mood", "calm")
     rendered_parallax = False
     try:
-        render_parallax_scene(biome, width, height, dur, raw_video_file)
+        render_parallax_scene(biome, mood, width, height, dur, raw_video_file)
         rendered_parallax = True
     except Exception as e:
         print(f"تعذر توليد مشهد 2D Parallax للمشهد {i}: {e}. استخدام الصورة السابقة كخطة بديلة.")
