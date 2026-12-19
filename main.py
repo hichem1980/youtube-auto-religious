@@ -217,12 +217,13 @@ for i, scene in enumerate(data["scenes"]):
     # Apply smooth zoompan motion via FFmpeg
     fps = 24
     total_frames = int(dur * fps)
+    x_expr = "(iw-iw/zoom)*on/max(1,d-1)" if i % 2 == 0 else "(iw-iw/zoom)*(1-on/max(1,d-1))"
     cmd = [
         "ffmpeg", "-y",
         "-loop", "1",
         "-i", clean_image_file,
         "-t", str(dur),
-        "-vf", f"zoompan=z='min(zoom+0.0015,1.15)':d={total_frames}:s={width}x{height}:fps={fps}",
+        "-vf", f"zoompan=z='min(zoom+0.002,1.22)':x='{x_expr}':y='(ih-ih/zoom)/2':d={total_frames}:s={width}x{height}:fps={fps},setsar=1",
         "-c:v", "libx264",
         "-pix_fmt", "yuv420p",
         "-r", str(fps),
@@ -250,7 +251,25 @@ final_video = concatenate_videoclips(
     transitioned_clips, method="compose", padding=-transition_duration
 )
 output_filename = "final_output.mp4"
-final_video.write_videofile(output_filename, fps=24, codec="libx264", audio_codec="aac")
+total_duration = final_video.duration
+temp_output = "temp_final_output.mp4"
+final_video.write_videofile(temp_output, fps=24, codec="libx264", audio_codec="aac")
+
+ambient_cmd = [
+    "ffmpeg", "-y",
+    "-i", temp_output,
+    "-f", "lavfi", "-i", f"anoisesrc=color=pink:duration={total_duration}",
+    "-filter_complex",
+    f"[1:a]lowpass=350,bandpass=f=900:width_type=h:w=400,tremolo=f=2.5:d=0.3,volume=0.13[amb];[0:a][amb]amix=inputs=2:duration=first:normalize=0[aout]",
+    "-map", "0:v",
+    "-map", "[aout]",
+    "-c:v", "copy",
+    "-c:a", "aac",
+    output_filename
+]
+subprocess.run(ambient_cmd, check=True)
+if os.path.exists(temp_output):
+    os.remove(temp_output)
 
 if os.environ.get("DRY_RUN", "").lower() == "true":
     print(f"تم إنشاء {output_filename} بنجاح عبر صور Pollinations وحركة Zoompan لـ FFmpeg.")
