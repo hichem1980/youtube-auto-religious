@@ -11,8 +11,6 @@ import edge_tts
 from requests.utils import quote
 from gtts import gTTS
 import numpy as np
-import arabic_reshaper
-from bidi.algorithm import get_display
 from PIL import Image, ImageDraw, ImageFont
 from google import genai
 from moviepy.editor import (
@@ -434,8 +432,8 @@ def get_arabic_font(size):
     raise FileNotFoundError("لم يُعثر على خط عربي؛ ثبّت fonts-noto-core على الخادم.")
 
 def shape_arabic(text):
-    shaped_text = arabic_reshaper.reshape(text)
-    return get_display(shaped_text, base_dir="R")
+    # Add RLE (‫) at the start and PDF (‬) at the end for Arabic text without reshaper/bidi
+    return f"\u202B{text}\u202C"
 
 def make_subtitle_image(text):
     text = re.sub(r"[\u064b-\u065f\u0670]", "", text)
