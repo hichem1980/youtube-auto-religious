@@ -42,14 +42,17 @@ jobs:
           lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
           tree = ast.parse("".join(lines))
 
-          target = next(
-              (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "fetch_ai_image"),
-              None,
-          )
-          if target is None:
-              raise RuntimeError("لم يُعثر على دالة fetch_ai_image")
+          def replace_fn(src_lines, name, new_code):
+              t = ast.parse("".join(src_lines))
+              node = next(
+                  (n for n in t.body if isinstance(n, ast.FunctionDef) and n.name == name),
+                  None,
+              )
+              if node is None:
+                  raise RuntimeError(f"لم يُعثر على الدالة {name}")
+              return src_lines[:node.lineno - 1] + new_code + src_lines[node.end_lineno:]
 
-          new_fn = [
+          new_fetch = [
               "def fetch_ai_image(prompt, out_path, seed):\n",
               '    full_prompt = f"{prompt}, no people, no faces, no text, cinematic lighting, highly detailed"\n',
               '    account_id = os.environ.get("CF_ACCOUNT_ID", "").strip()\n',
@@ -84,13 +87,40 @@ jobs:
               "    return False\n",
           ]
 
-          updated = lines[:target.lineno - 1] + new_fn + lines[target.end_lineno:]
-          src = "".join(updated)
+          lines = replace_fn(lines, "fetch_ai_image", new_fetch)
+          src = "".join(lines)
           if "import base64" not in src:
               src = src.replace("import asyncio\n", "import asyncio\nimport base64\n", 1)
+
+          old_zoom = (
+              'x_expr = (f"on/{frames}" if scene_idx % 2 == 0 else f"(1-on/{frames})")\n'
+              '        cmd += ["-i", source]\n'
+              '        pre = (f"scale={WIDTH * 2}:{HEIGHT * 2}:flags=lanczos,"\n'
+              '               f"zoompan=z=\'1+0.2*on/{frames}\':x=\'(iw-iw/zoom)*{x_expr}\':y=\'(ih-ih/zoom)/2\'"\n'
+              '               f":d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},"\n'
+              '               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,vignette=PI/5,setsar=1")'
+          )
+          new_zoom = (
+              'mode = scene_idx % 3\n'
+              '        z_expr = f"1+0.16*on/{frames}" if mode != 1 else f"1.16-0.16*on/{frames}"\n'
+              '        x_expr = f"on/{frames}" if mode == 0 else (f"(1-on/{frames})" if mode == 1 else "0.5")\n'
+              '        cmd += ["-i", source]\n'
+              '        pre = (f"scale={WIDTH * 2}:{HEIGHT * 2}:flags=lanczos,"\n'
+              '               f"zoompan=z=\'{z_expr}\':x=\'(iw-iw/zoom)*{x_expr}\':y=\'(ih-ih/zoom)/2\'"\n'
+              '               f":d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},"\n'
+              '               f"eq=contrast=1.06:saturation=1.12:brightness=0.01,"\n'
+              '               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,vignette=PI/5,setsar=1")'
+          )
+          src = src.replace(old_zoom, new_zoom, 1)
+
+          old_xfade = "xfade=transition=fade:duration={TRANSITION}:offset={offset:.3f}"
+          new_xfade = "xfade=transition={('fade','smoothleft','smoothright','dissolve')[k % 4]}:duration={TRANSITION}:offset={offset:.3f}"
+          src = src.replace(old_xfade, new_xfade)
+
           p.write_text(src, encoding="utf-8")
           print("OK")
           PY
+
       - name: تشغيل النظام
         env:
           VISUAL_MODE: ai
