@@ -40,13 +40,15 @@ jobs:
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           DRY_RUN: true
-         run: |
+        run: |
+          set -o pipefail
           python -m py_compile main.py
           if [ "${{ github.event.schedule }}" == "0 18 * * *" ]; then
             python -u main.py long 2>&1 | tee run.log
           else
             python -u main.py short 2>&1 | tee run.log
           fi
+
       - name: حفظ الفيديو التجريبي
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v4
