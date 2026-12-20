@@ -32,12 +32,14 @@ jobs:
 
       - name: تشغيل النظام
         env:
+          VISUAL_MODE: ai
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FAL_KEY: ${{ secrets.FAL_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: true
         run: |
           if [ "${{ github.event.schedule }}" == "0 18 * * *" ]; then
             python main.py long
