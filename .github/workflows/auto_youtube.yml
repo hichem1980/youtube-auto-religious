@@ -25,12 +25,6 @@ jobs:
         with:
           python-version: '3.10'
 
-      - name: تثبيت FFmpeg والمكتبات
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core
-          pip install -r requirements.txt
-
       - name: تجهيز Cloudflare في main.py
         run: |
           git checkout 63c0f26 -- main.py
@@ -127,56 +121,81 @@ jobs:
           ]
 
           lines = replace_fn(lines, "fetch_ai_image", new_fetch)
-          src = "".join(lines)
-          if "import base64" not in src:
-              src = src.replace("import asyncio\n", "import asyncio\nimport base64\n", 1)
 
-          src = src.replace(
-              '        if method == "ai":\n'
-              '            if not fetch_ai_image(scene["image_prompt"], image_path, seed=i):\n'
-              '                raise RuntimeError("تعذر جلب صورة الذكاء الاصطناعي")\n'
-              '            return image_path',
-              '        if method == "ai":\n'
-              '            fetched = fetch_ai_image(scene["image_prompt"], image_path, seed=i, biome=scene["biome"])\n'
-              '            if not fetched:\n'
-              '                raise RuntimeError("تعذر جلب الوسائط")\n'
-              '            return fetched if isinstance(fetched, str) else image_path',
-              1,
-          )
+          quran_block = '''
+          MEDIUM_SURAHS = [
+              (32, "سورة السجدة", 415, 417),
+              (55, "سورة الرحمن", 531, 534),
+              (56, "سورة الواقعة", 534, 537),
+              (67, "سورة الملك", 562, 564),
+              (73, "سورة المزمل", 574, 575),
+              (76, "سورة الإنسان", 578, 580),
+          ]
 
-          old_else = (
-              '    else:\n'
-              '        x_expr = (f"on/{frames}" if scene_idx % 2 == 0 else f"(1-on/{frames})")\n'
-              '        cmd += ["-i", source]\n'
-              '        pre = (f"scale={WIDTH * 2}:{HEIGHT * 2}:flags=lanczos,"\n'
-              '               f"zoompan=z=\'1+0.2*on/{frames}\':x=\'(iw-iw/zoom)*{x_expr}\':y=\'(ih-ih/zoom)/2\'"\n'
-              '               f":d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},"\n'
-              '               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,vignette=PI/5,setsar=1")'
-          )
-          new_else = (
-              '    elif isinstance(source, str) and source.endswith(".mp4"):\n'
-              '        cmd += ["-stream_loop", "-1", "-i", source]\n'
-              '        pre = (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"\n'
-              '               f"crop={WIDTH}:{HEIGHT},fps={FPS},"\n'
-              '               f"eq=contrast=1.05:saturation=1.10,"\n'
-              '               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,vignette=PI/5,setsar=1")\n'
-              '    else:\n'
-              '        mode = scene_idx % 3\n'
-              '        z_expr = f"1+0.12*on/{frames}" if mode != 1 else f"1.12-0.12*on/{frames}"\n'
-              '        x_expr = f"on/{frames}" if mode == 0 else (f"(1-on/{frames})" if mode == 1 else "0.5")\n'
-              '        cmd += ["-i", source]\n'
-              '        pre = (f"scale={WIDTH * 2}:{HEIGHT * 2}:flags=lanczos,"\n'
-              '               f"zoompan=z=\'{z_expr}\':x=\'(iw-iw/zoom)*{x_expr}\':y=\'(ih-ih/zoom)/2\'"\n'
-              '               f":d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},"\n'
-              '               f"eq=contrast=1.06:saturation=1.12:brightness=0.01,"\n'
-              '               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,vignette=PI/5,setsar=1")'
-          )
-          src = src.replace(old_else, new_else, 1)
+          def pick_reciter_and_riwaya(surah_num):
+              run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "0"))
+              api_url = "https://" + "mp3quran.net" + "/api/v3/reciters"
+              data = requests.get(api_url, params={"language": "ar"}, timeout=30).json()
+              target_riwayat = [
+                  "ورش عن نافع",
+                  "قالون عن نافع",
+                  "حفص عن عاصم",
+                  "شعبة عن عاصم",
+                  "الدوري عن أبي عمرو",
+                  "السوسي عن أبي عمرو",
+                  "خلف عن حمزة",
+                  "ابن كثير",
+              ]
+              buckets = {r: [] for r in target_riwayat}
+              for reciter in data.get("reciters", []):
+                  r_name = reciter.get("name", "").strip()
+                  for moshaf in reciter.get("moshaf", []):
+                      m_name = str(moshaf.get("name", ""))
+                      surahs = {int(x) for x in str(moshaf.get("surah_list", "")).split(",") if x.strip().isdigit()}
+                      server = str(moshaf.get("server", "")).strip()
+                      if surah_num not in surahs or not server:
+                          continue
+                      for key in target_riwayat:
+                          if key in m_name:
+                              buckets[key].append({
+                                  "reciter": r_name,
+                                  "riwaya": m_name.strip(),
+                                  "audio_url": f"{server.rstrip('/')}/{surah_num:03d}.mp3",
+                              })
+                              break
+              available = [k for k in target_riwayat if buckets[k]]
+              chosen_riwaya = available[run_num % len(available)]
+              pool = buckets[chosen_riwaya]
+              return pool[(run_num // len(available)) % len(pool)]
 
-          p.write_text(src, encoding="utf-8")
-          print("OK")
-          PY
-   
+          def build_quran_surah_video():
+              run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "0"))
+              surah_num, surah_name, p_start, p_end = MEDIUM_SURAHS[run_num % len(MEDIUM_SURAHS)]
+              pick = pick_reciter_and_riwaya(surah_num)
+              audio_path = os.path.join(WORK, "surah.mp3")
+              with requests.get(pick["audio_url"], stream=True, timeout=120) as r:
+                  r.raise_for_status()
+                  with open(audio_path, "wb") as f:
+                      for ch in r.iter_content(65536):
+                          f.write(ch)
+              total_dur = media_duration(audio_path)
+              pages = list(range(p_start, p_end + 1))
+              per_page = total_dur / max(1, len(pages))
+              banner = render_text_box(
+                  f"{surah_name} | {pick['reciter']} ({pick['riwaya']})",
+                  int(WIDTH * 0.88), 38, max_lines=1, min_font=24, bg=(12, 24, 18, 210)
+              )
+              seg_files = []
+              for idx, pg in enumerate(pages):
+                  pg_url = "https://" + "cdn.islamic.network" + f"/quran/images/high-resolution/page-{pg:03d}.png"
+                  bg = Image.new("RGB", (WIDTH, HEIGHT), (18, 28, 24))
+                  try:
+                      pr = requests.get(pg_url, timeout=45)
+                      if pr.status_code == 200 and len(pr.content) > 5000:
+                          page_im = Image.open(BytesIO(pr.content)).convert("RGBA")
+                          page_im.thumbnail((int(WIDTH * 0.86), int(HEIGHT * 0.80)), Image.Resampling.LANCZOS)
+                          bg_rgba = bg.convert("RGBA")
+
       - name: تشغيل النظام
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
