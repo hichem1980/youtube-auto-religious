@@ -54,6 +54,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: generated-video
-          path: final_output.mp4
+          path: 
+            final_output.mp4
+            run.log
           if-no-files-found: error
           retention-days: 7
