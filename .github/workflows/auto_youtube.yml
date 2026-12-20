@@ -18,7 +18,8 @@ jobs:
     steps:
       - name: سحب الكود
         uses: actions/checkout@v5
-
+        with:
+          fetch-depth: 0
       - name: تثبيت بايثون
         uses: actions/setup-python@v6
         with:
