@@ -52,17 +52,34 @@ jobs:
               return src_lines[:node.lineno - 1] + new_code + src_lines[node.end_lineno:]
 
           new_fetch = [
-              "def fetch_ai_image(prompt, out_path, seed):\n",
+              "def fetch_ai_image(prompt, out_path, seed, biome='desert'):\n",
+              "    safe_queries = {\n",
+              '        "desert": "desert sand dunes aerial",\n',
+              '        "sea": "calm ocean waves aerial",\n',
+              '        "mountains": "mountains clouds landscape",\n',
+              '        "mosque_night": "mosque dome architecture night",\n',
+              '        "cave": "rock cave sunlight nature",\n',
+              '        "dawn": "golden sunrise sky clouds",\n',
+              "    }\n",
+              "    banned_tags = {\n",
+              '        "person", "people", "man", "men", "woman", "women", "human",\n',
+              '        "face", "faces", "walk", "walking", "runner", "running",\n',
+              '        "silhouette", "crowd", "child", "children", "boy", "girl",\n',
+              '        "portrait", "couple", "family", "traveler", "hiker", "hand", "hands"\n',
+              "    }\n",
               '    pb_key = os.environ.get("PIXABAY_API_KEY", "").strip()\n',
               "    if pb_key and seed % 2 == 0:\n",
               "        try:\n",
-              '            q = " ".join(prompt.split()[:4])\n',
+              '            q = safe_queries.get(biome, "desert sand dunes aerial")\n',
               '            pb_url = "https://" + "pixabay.com" + "/api/videos/"\n',
-              '            r = requests.get(pb_url, params={"key": pb_key, "q": q, "safesearch": "true", "per_page": 3}, timeout=20)\n',
+              '            r = requests.get(pb_url, params={"key": pb_key, "q": q, "safesearch": "true", "per_page": 10}, timeout=20)\n',
               "            if r.status_code == 200:\n",
-              '                hits = r.json().get("hits") or []\n',
-              "                if hits:\n",
-              '                    vids = hits[0].get("videos") or {}\n',
+              '                for hit in (r.json().get("hits") or []):\n',
+              '                    tags_raw = str(hit.get("tags") or "").lower()\n',
+              '                    words = {w.strip() for part in tags_raw.split(",") for w in part.split()}\n',
+              "                    if words & banned_tags:\n",
+              "                        continue\n",
+              '                    vids = hit.get("videos") or {}\n',
               '                    chosen = vids.get("medium") or vids.get("large") or vids.get("small") or {}\n',
               '                    vlink = chosen.get("url")\n',
               "                    if vlink:\n",
@@ -76,7 +93,7 @@ jobs:
               "                                    return raw_mp4\n",
               "        except Exception:\n",
               "            pass\n",
-              '    full_prompt = f"{prompt}, no people, no faces, no text, cinematic lighting, highly detailed"\n',
+              '    full_prompt = f"{prompt}, empty uninhabited landscape, strictly no people, no human figure, no silhouette, no body, no faces, no text, cinematic lighting, highly detailed"\n',
               '    account_id = os.environ.get("CF_ACCOUNT_ID", "").strip()\n',
               '    api_token = os.environ.get("CF_API_TOKEN", "").strip()\n',
               "    if account_id and api_token:\n",
@@ -120,7 +137,7 @@ jobs:
               '                raise RuntimeError("تعذر جلب صورة الذكاء الاصطناعي")\n'
               '            return image_path',
               '        if method == "ai":\n'
-              '            fetched = fetch_ai_image(scene["image_prompt"], image_path, seed=i)\n'
+              '            fetched = fetch_ai_image(scene["image_prompt"], image_path, seed=i, biome=scene["biome"])\n'
               '            if not fetched:\n'
               '                raise RuntimeError("تعذر جلب الوسائط")\n'
               '            return fetched if isinstance(fetched, str) else image_path',
@@ -159,12 +176,7 @@ jobs:
           p.write_text(src, encoding="utf-8")
           print("OK")
           PY
-
-          
-
-          
-          
-
+   
       - name: تشغيل النظام
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
