@@ -48,7 +48,6 @@ jobs:
           else
             python -u main.py short 2>&1 | tee run.log
           fi
-
       - name: حفظ الفيديو التجريبي
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v4
@@ -59,3 +58,77 @@ jobs:
             run.log
           if-no-files-found: error
           retention-days: 7
+      - name: تجهيز Cloudflare في main.py
+        run: |
+          git checkout 63c0f26 -- main.py
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          p = Path("main.py")
+          src = p.read_text(encoding="utf-8")
+
+          if "import base64" not in src:
+              src = src.replace("import asyncio\n", "import asyncio\nimport base64\n", 1)
+
+          cf_host = "api." + "cloudflare.com"
+          poll_host = "image." + "pollinations.ai"
+
+          new_fn = f'''def fetch_ai_image(prompt, out_path, seed):
+              full_prompt = f"{{prompt}}, no people, no faces, no text, cinematic lighting, highly detailed"
+
+              account_id = os.environ.get("CF_ACCOUNT_ID", "").strip()
+              api_token = os.environ.get("CF_API_TOKEN", "").strip()
+              if account_id and api_token:
+                  cf_url = (
+                      f"https://{cf_host}/client/v4/accounts/{{account_id}}"
+                      "/ai/run/@cf/black-forest-labs/flux-1-schnell"
+                  )
+                  headers = {{"Authorization": f"Bearer {{api_token}}"}}
+                  payload = {{"prompt": full_prompt, "steps": 4}}
+                  for _ in range(2):
+                      try:
+                          res = requests.post(cf_url, headers=headers, json=payload, timeout=60)
+                          if res.status_code == 200:
+                              b64 = (res.json().get("result") or {{}}).get("image")
+                              if b64:
+                                  raw = base64.b64decode(b64)
+                                  im = Image.open(BytesIO(raw)).convert("RGB")
+                                  im = ImageOps.fit(im, (WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+                                  im.save(out_path, quality=95)
+                                  return True
+                      except Exception:  # noqa: BLE001
+                          pass
+                      time.sleep(2)
+
+              url = (
+                  f"https://{poll_host}/prompt/{{quote(full_prompt)}}"
+                  f"?width={{WIDTH}}&height={{HEIGHT}}&nologo=true&seed={{seed}}"
+              )
+              for _ in range(3):
+                  try:
+                      res = requests.get(url, timeout=90)
+                      if res.status_code == 200 and len(res.content) > 5000:
+                          im = Image.open(BytesIO(res.content)).convert("RGB")
+                          im = ImageOps.fit(im, (WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+                          im.save(out_path, quality=95)
+                          return True
+                  except Exception:  # noqa: BLE001
+                      pass
+                  time.sleep(3)
+              return False
+          '''
+
+          src, count = re.subn(
+              r"def fetch_ai_image\(.*?\n(?=# -+\n|def )",
+              new_fn + "\n",
+              src,
+              count=1,
+              flags=re.S,
+          )
+          if count != 1:
+              raise RuntimeError("لم يُعثر على دالة fetch_ai_image")
+          p.write_text(src, encoding="utf-8")
+          print("تم تحديث fetch_ai_image بنجاح")
+          PY
+
