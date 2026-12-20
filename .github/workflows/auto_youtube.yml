@@ -123,6 +123,7 @@ jobs:
 
       - name: تشغيل النظام
         env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           VISUAL_MODE: ai
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
