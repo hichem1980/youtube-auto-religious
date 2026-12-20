@@ -40,7 +40,6 @@ jobs:
 
           p = Path("main.py")
           lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
-          tree = ast.parse("".join(lines))
 
           def replace_fn(src_lines, name, new_code):
               t = ast.parse("".join(src_lines))
@@ -54,6 +53,29 @@ jobs:
 
           new_fetch = [
               "def fetch_ai_image(prompt, out_path, seed):\n",
+              '    pb_key = os.environ.get("PIXABAY_API_KEY", "").strip()\n',
+              "    if pb_key and seed % 2 == 0:\n",
+              "        try:\n",
+              '            q = " ".join(prompt.split()[:4])\n',
+              '            pb_url = "https://" + "pixabay.com" + "/api/videos/"\n',
+              '            r = requests.get(pb_url, params={"key": pb_key, "q": q, "safesearch": "true", "per_page": 3}, timeout=20)\n',
+              "            if r.status_code == 200:\n",
+              '                hits = r.json().get("hits") or []\n',
+              "                if hits:\n",
+              '                    vids = hits[0].get("videos") or {}\n',
+              '                    chosen = vids.get("medium") or vids.get("large") or vids.get("small") or {}\n',
+              '                    vlink = chosen.get("url")\n',
+              "                    if vlink:\n",
+              '                        raw_mp4 = out_path + ".mp4"\n',
+              "                        with requests.get(vlink, stream=True, timeout=60) as vr:\n",
+              "                            if vr.status_code == 200:\n",
+              '                                with open(raw_mp4, "wb") as f:\n',
+              "                                    for ch in vr.iter_content(65536):\n",
+              "                                        f.write(ch)\n",
+              "                                if os.path.exists(raw_mp4) and os.path.getsize(raw_mp4) > 20000:\n",
+              "                                    return raw_mp4\n",
+              "        except Exception:\n",
+              "            pass\n",
               '    full_prompt = f"{prompt}, no people, no faces, no text, cinematic lighting, highly detailed"\n',
               '    account_id = os.environ.get("CF_ACCOUNT_ID", "").strip()\n',
               '    api_token = os.environ.get("CF_API_TOKEN", "").strip()\n',
@@ -69,7 +91,7 @@ jobs:
               "                    if b64:\n",
               "                        im = Image.open(BytesIO(base64.b64decode(b64))).convert('RGB')\n",
               "                        ImageOps.fit(im, (WIDTH, HEIGHT), Image.Resampling.LANCZOS).save(out_path, quality=95)\n",
-              "                        return True\n",
+              "                        return out_path\n",
               "            except Exception:\n",
               "                pass\n",
               "            time.sleep(2)\n",
@@ -80,7 +102,7 @@ jobs:
               "            if res.status_code == 200 and len(res.content) > 5000:\n",
               "                im = Image.open(BytesIO(res.content)).convert('RGB')\n",
               "                ImageOps.fit(im, (WIDTH, HEIGHT), Image.Resampling.LANCZOS).save(out_path, quality=95)\n",
-              "                return True\n",
+              "                return out_path\n",
               "        except Exception:\n",
               "            pass\n",
               "        time.sleep(3)\n",
@@ -92,17 +114,38 @@ jobs:
           if "import base64" not in src:
               src = src.replace("import asyncio\n", "import asyncio\nimport base64\n", 1)
 
-          old_zoom = (
-              'x_expr = (f"on/{frames}" if scene_idx % 2 == 0 else f"(1-on/{frames})")\n'
+          src = src.replace(
+              '        if method == "ai":\n'
+              '            if not fetch_ai_image(scene["image_prompt"], image_path, seed=i):\n'
+              '                raise RuntimeError("تعذر جلب صورة الذكاء الاصطناعي")\n'
+              '            return image_path',
+              '        if method == "ai":\n'
+              '            fetched = fetch_ai_image(scene["image_prompt"], image_path, seed=i)\n'
+              '            if not fetched:\n'
+              '                raise RuntimeError("تعذر جلب الوسائط")\n'
+              '            return fetched if isinstance(fetched, str) else image_path',
+              1,
+          )
+
+          old_else = (
+              '    else:\n'
+              '        x_expr = (f"on/{frames}" if scene_idx % 2 == 0 else f"(1-on/{frames})")\n'
               '        cmd += ["-i", source]\n'
               '        pre = (f"scale={WIDTH * 2}:{HEIGHT * 2}:flags=lanczos,"\n'
               '               f"zoompan=z=\'1+0.2*on/{frames}\':x=\'(iw-iw/zoom)*{x_expr}\':y=\'(ih-ih/zoom)/2\'"\n'
               '               f":d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},"\n'
               '               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,vignette=PI/5,setsar=1")'
           )
-          new_zoom = (
-              'mode = scene_idx % 3\n'
-              '        z_expr = f"1+0.16*on/{frames}" if mode != 1 else f"1.16-0.16*on/{frames}"\n'
+          new_else = (
+              '    elif isinstance(source, str) and source.endswith(".mp4"):\n'
+              '        cmd += ["-stream_loop", "-1", "-i", source]\n'
+              '        pre = (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"\n'
+              '               f"crop={WIDTH}:{HEIGHT},fps={FPS},"\n'
+              '               f"eq=contrast=1.05:saturation=1.10,"\n'
+              '               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,vignette=PI/5,setsar=1")\n'
+              '    else:\n'
+              '        mode = scene_idx % 3\n'
+              '        z_expr = f"1+0.12*on/{frames}" if mode != 1 else f"1.12-0.12*on/{frames}"\n'
               '        x_expr = f"on/{frames}" if mode == 0 else (f"(1-on/{frames})" if mode == 1 else "0.5")\n'
               '        cmd += ["-i", source]\n'
               '        pre = (f"scale={WIDTH * 2}:{HEIGHT * 2}:flags=lanczos,"\n'
@@ -111,15 +154,16 @@ jobs:
               '               f"eq=contrast=1.06:saturation=1.12:brightness=0.01,"\n'
               '               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,vignette=PI/5,setsar=1")'
           )
-          src = src.replace(old_zoom, new_zoom, 1)
-
-          old_xfade = "xfade=transition=fade:duration={TRANSITION}:offset={offset:.3f}"
-          new_xfade = "xfade=transition={('fade','smoothleft','smoothright','dissolve')[k % 4]}:duration={TRANSITION}:offset={offset:.3f}"
-          src = src.replace(old_xfade, new_xfade)
+          src = src.replace(old_else, new_else, 1)
 
           p.write_text(src, encoding="utf-8")
           print("OK")
           PY
+
+          
+
+          
+          
 
       - name: تشغيل النظام
         env:
