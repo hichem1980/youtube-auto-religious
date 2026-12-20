@@ -195,7 +195,7 @@ jobs:
                           page_im = Image.open(BytesIO(pr.content)).convert("RGBA")
                           page_im.thumbnail((int(WIDTH * 0.86), int(HEIGHT * 0.80)), Image.Resampling.LANCZOS)
                           bg_rgba = bg.convert("RGBA")
-                          py
+          py
       - name: تشغيل النظام
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
